@@ -1,0 +1,10 @@
+target/
+**/*.rs.bk
+node_modules/
+dist/
+.vite/
+.DS_Store
+.vscode/
+*.log
+.env
+.env.local

@@ -1,0 +1,14 @@
+/Users/harihar/glassdeck/apps/agent/target/release/build/serde/2a403b7fe564fced/out/serde-2a403b7fe564fced.d: /Users/harihar/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/lib.rs /Users/harihar/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/integer128.rs /Users/harihar/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/mod.rs /Users/harihar/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/de.rs /Users/harihar/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/ser.rs /Users/harihar/glassdeck/apps/agent/target/release/build/serde/525ba527b7e4207f/out/private.rs
+
+/Users/harihar/glassdeck/apps/agent/target/release/build/serde/2a403b7fe564fced/out/libserde-2a403b7fe564fced.rlib: /Users/harihar/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/lib.rs /Users/harihar/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/integer128.rs /Users/harihar/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/mod.rs /Users/harihar/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/de.rs /Users/harihar/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/ser.rs /Users/harihar/glassdeck/apps/agent/target/release/build/serde/525ba527b7e4207f/out/private.rs
+
+/Users/harihar/glassdeck/apps/agent/target/release/build/serde/2a403b7fe564fced/out/libserde-2a403b7fe564fced.rmeta: /Users/harihar/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/lib.rs /Users/harihar/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/integer128.rs /Users/harihar/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/mod.rs /Users/harihar/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/de.rs /Users/harihar/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/ser.rs /Users/harihar/glassdeck/apps/agent/target/release/build/serde/525ba527b7e4207f/out/private.rs
+
+/Users/harihar/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/lib.rs:
+/Users/harihar/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/integer128.rs:
+/Users/harihar/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/mod.rs:
+/Users/harihar/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/de.rs:
+/Users/harihar/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/ser.rs:
+/Users/harihar/glassdeck/apps/agent/target/release/build/serde/525ba527b7e4207f/out/private.rs:
+
+# env-dep:OUT_DIR=/Users/harihar/glassdeck/apps/agent/target/release/build/serde/525ba527b7e4207f/out

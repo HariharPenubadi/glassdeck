@@ -25,6 +25,16 @@ export interface Telemetry {
   top_procs: ProcessInfo[];
 }
 
+export interface MediaInfo {
+  active: boolean;
+  title: string;
+  artist: string;
+  album: string;
+  app: string;
+  playing: boolean;
+  artwork: string | null;
+}
+
 export interface GodotStats {
   scene: string;
   fps: number;
@@ -48,6 +58,7 @@ export function useDualHost() {
 
   const [status, setStatus] = useState<Record<HostKey, boolean>>({ mac: false, win: false });
   const [telemetry, setTelemetry] = useState<Record<HostKey, Telemetry | null>>({ mac: null, win: null });
+  const [media, setMedia] = useState<Record<HostKey, MediaInfo | null>>({ mac: null, win: null });
   const [godotStats, setGodotStats] = useState<Record<HostKey, GodotStats | null>>({ mac: null, win: null });
   const [cpuHistory, setCpuHistory] = useState<Record<HostKey, number[]>>({
     mac: Array(24).fill(0),
@@ -72,7 +83,6 @@ export function useDualHost() {
     setUrls((prev) => ({ ...prev, [key]: clean }));
   }, []);
 
-  // Screen Wake Lock
   useEffect(() => {
     let lock: WakeLockSentinel | null = null;
     const acquire = async () => {
@@ -92,7 +102,6 @@ export function useDualHost() {
     };
   }, []);
 
-  // Expire Godot HUD if editor closes
   useEffect(() => {
     const id = window.setInterval(() => {
       const cutoff = Date.now() - 4000;
@@ -135,6 +144,8 @@ export function useDualHost() {
                 ...h,
                 [key]: [...h[key].slice(1), data.cpu_pct],
               }));
+            } else if (data.type === 'media') {
+              setMedia((m) => ({ ...m, [key]: data }));
             } else if (data.type === 'godot_stats') {
               setGodotStats((g) => ({
                 ...g,
@@ -159,6 +170,7 @@ export function useDualHost() {
         ws.onclose = () => {
           if (!active) return;
           setStatus((s) => ({ ...s, [key]: false }));
+          setMedia((m) => ({ ...m, [key]: null }));
           socketsRef.current[key] = null;
           timers[key] = window.setTimeout(() => connect(key, url), 2500);
         };
@@ -225,6 +237,7 @@ export function useDualHost() {
     updateUrl,
     status,
     telemetry,
+    media,
     godotStats,
     cpuHistory,
     clipboardText,

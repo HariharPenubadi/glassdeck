@@ -22,7 +22,7 @@ use std::{
     path::{Path as StdPath, PathBuf},
     process::Command,
     sync::{
-        Arc,
+        Arc, RwLock,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -35,6 +35,7 @@ use tower_http::cors::CorsLayer;
 struct AppState {
     tx: broadcast::Sender<String>,
     last_godot_ms: Arc<AtomicU64>,
+    latest_media: Arc<RwLock<Option<String>>>,
 }
 
 #[derive(Serialize, Clone)]
@@ -61,6 +62,19 @@ struct TelemetryEvent {
     net_tx_kbps: f32,
     uptime_secs: u64,
     top_procs: Vec<ProcessInfo>,
+}
+
+#[derive(Serialize, Clone, PartialEq)]
+struct MediaEvent {
+    #[serde(rename = "type")]
+    event_type: &'static str,
+    active: bool,
+    title: String,
+    artist: String,
+    album: String,
+    app: String,
+    playing: bool,
+    artwork: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -130,6 +144,202 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+fn clean_media_app(raw: &str) -> String {
+    let lower = raw.to_lowercase();
+    if lower.contains("spotify") {
+        "Spotify".into()
+    } else if lower.contains("chrome") {
+        "Chrome".into()
+    } else if lower.contains("safari") {
+        "Safari".into()
+    } else if lower.contains("arc") {
+        "Arc".into()
+    } else if lower.contains("brave") {
+        "Brave".into()
+    } else if lower.contains("firefox") {
+        "Firefox".into()
+    } else if lower.contains("msedge") || lower.contains("edge") {
+        "Edge".into()
+    } else if lower.contains("music") || lower.contains("itunes") {
+        "Music".into()
+    } else if lower.contains("vlc") {
+        "VLC".into()
+    } else if lower.contains("youtube") {
+        "YouTube".into()
+    } else {
+        raw.rsplit(['.', '\\', '/'])
+            .next()
+            .unwrap_or("Media")
+            .trim_end_matches(".exe")
+            .to_string()
+    }
+}
+
+fn idle_media() -> MediaEvent {
+    MediaEvent {
+        event_type: "media",
+        active: false,
+        title: String::new(),
+        artist: String::new(),
+        album: String::new(),
+        app: String::new(),
+        playing: false,
+        artwork: None,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn fetch_now_playing() -> MediaEvent {
+    let bins = [
+        "media-control",
+        "/opt/homebrew/bin/media-control",
+        "/usr/local/bin/media-control",
+    ];
+    let mut output = None;
+    for bin in bins {
+        if let Ok(out) = Command::new(bin).arg("get").output() {
+            if out.status.success() {
+                output = Some(out.stdout);
+                break;
+            }
+        }
+    }
+
+    let Some(bytes) = output else {
+        return idle_media();
+    };
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return idle_media();
+    };
+    if val.is_null() {
+        return idle_media();
+    }
+
+    let title = val.get("title").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    if title.is_empty() {
+        return idle_media();
+    }
+    let artist = val.get("artist").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let album = val.get("album").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let playing = val.get("playing").and_then(|v| v.as_bool()).unwrap_or(false);
+    let raw_app = val
+        .get("bundleIdentifier")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Media");
+    let app = clean_media_app(raw_app);
+
+    let artwork = val
+        .get("artworkData")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|b64| {
+            let mime = val
+                .get("artworkMimeType")
+                .and_then(|v| v.as_str())
+                .filter(|m| !m.is_empty())
+                .unwrap_or("image/jpeg");
+            format!("data:{mime};base64,{b64}")
+        });
+
+    MediaEvent {
+        event_type: "media",
+        active: true,
+        title,
+        artist,
+        album,
+        app,
+        playing,
+        artwork,
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn fetch_now_playing() -> MediaEvent {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use windows::{
+        Media::Control::{
+            GlobalSystemMediaTransportControlsSessionManager,
+            GlobalSystemMediaTransportControlsSessionPlaybackStatus,
+        },
+        Storage::Streams::{Buffer, DataReader, InputStreamOptions},
+    };
+
+    let inner = || -> Option<MediaEvent> {
+        let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
+            .ok()?
+            .join()
+            .ok()?;
+        let session = manager.GetCurrentSession().ok()?;
+        let props = session.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
+
+        let title = props.Title().map(|s| s.to_string()).unwrap_or_default();
+        if title.trim().is_empty() {
+            return None;
+        }
+        let artist = props.Artist().map(|s| s.to_string()).unwrap_or_default();
+        let album = props.AlbumTitle().map(|s| s.to_string()).unwrap_or_default();
+
+        let playing = session
+            .GetPlaybackInfo()
+            .and_then(|info| info.PlaybackStatus())
+            .map(|st| st == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
+            .unwrap_or(false);
+
+        let raw_app = session
+            .SourceAppUserModelId()
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+        let app = clean_media_app(&raw_app);
+
+        let artwork = props.Thumbnail().ok().and_then(|thumb| {
+            let stream = thumb.OpenReadAsync().ok()?.join().ok()?;
+            let size = stream.Size().ok()?;
+            if size == 0 || size > 3 * 1024 * 1024 {
+                return None;
+            }
+            let mime = stream
+                .ContentType()
+                .map(|s| s.to_string())
+                .ok()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "image/jpeg".to_string());
+
+            let buffer = Buffer::Create(size as u32).ok()?;
+            stream
+                .ReadAsync(&buffer, size as u32, InputStreamOptions::None)
+                .ok()?
+                .join()
+                .ok()?;
+            let len = buffer.Length().ok()? as usize;
+            if len == 0 {
+                return None;
+            }
+            let reader = DataReader::FromBuffer(&buffer).ok()?;
+            let mut bytes = vec![0u8; len];
+            reader.ReadBytes(&mut bytes).ok()?;
+            Some(format!("data:{mime};base64,{}", STANDARD.encode(&bytes)))
+        });
+
+        Some(MediaEvent {
+            event_type: "media",
+            active: true,
+            title,
+            artist,
+            album,
+            app,
+            playing,
+            artwork,
+        })
+    };
+
+    inner().unwrap_or_else(idle_media)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn fetch_now_playing() -> MediaEvent {
+    idle_media()
 }
 
 fn is_godot_rpc_action(id: &str) -> bool {
@@ -311,7 +521,6 @@ fn execute_action(action_id: &str) {
         "sys.undo" => send_chord(&mut enigo, &[PRIMARY_MOD], Key::Unicode('z')),
         "sys.redo" => send_chord(&mut enigo, &[PRIMARY_MOD, Key::Shift], Key::Unicode('z')),
 
-        // Godot 4 fallback keystrokes (used only when GlassDeck Bridge plugin is not connected)
         "godot.play" => {
             #[cfg(target_os = "macos")]
             send_chord(&mut enigo, &[Key::Meta], Key::Unicode('b'));
@@ -363,7 +572,6 @@ fn execute_action(action_id: &str) {
             send_chord(&mut enigo, &[Key::Control, Key::Shift], Key::F11);
         }
 
-        // DaVinci Resolve Free Controls
         "davinci.play_stop" => { let _ = enigo.key(Key::Space, Click); }
         "davinci.blade" => send_chord(&mut enigo, &[PRIMARY_MOD], Key::Unicode('b')),
         "davinci.ripple_del" => send_chord(&mut enigo, &[Key::Shift], Key::Backspace),
@@ -490,6 +698,13 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
     let broadcast_tx = state.tx.clone();
     let last_godot_ms = state.last_godot_ms.clone();
     let (direct_tx, mut direct_rx) = tokio::sync::mpsc::channel::<String>(32);
+
+    // Send cached Now Playing immediately on connect
+    if let Ok(guard) = state.latest_media.read() {
+        if let Some(media_json) = guard.clone() {
+            let _ = direct_tx.try_send(media_json);
+        }
+    }
 
     let mut send_task = tokio::spawn(async move {
         loop {
@@ -627,8 +842,33 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
 #[tokio::main]
 async fn main() {
     let (tx, _) = broadcast::channel::<String>(64);
-    let telemetry_tx = tx.clone();
+    let latest_media: Arc<RwLock<Option<String>>> = Arc::new(RwLock::new(None));
 
+    // Background Now Playing poller (broadcasts only on track/state change)
+    let media_tx = tx.clone();
+    let media_cache = latest_media.clone();
+    tokio::spawn(async move {
+        let mut last: Option<MediaEvent> = None;
+        loop {
+            let current = tokio::task::spawn_blocking(fetch_now_playing)
+                .await
+                .unwrap_or_else(|_| idle_media());
+
+            if last.as_ref() != Some(&current) {
+                if let Ok(json) = serde_json::to_string(&current) {
+                    if let Ok(mut guard) = media_cache.write() {
+                        *guard = Some(json.clone());
+                    }
+                    let _ = media_tx.send(json);
+                }
+                last = Some(current);
+            }
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+        }
+    });
+
+    // Background system telemetry loop
+    let telemetry_tx = tx.clone();
     tokio::spawn(async move {
         let mut sys = System::new_all().expect("Failed to initialize sysinfo");
         let mut disks = Disks::new_with_refreshed_list().ok();
@@ -728,6 +968,7 @@ async fn main() {
     let state = Arc::new(AppState {
         tx,
         last_godot_ms: Arc::new(AtomicU64::new(0)),
+        latest_media,
     });
     let app = Router::new()
         .route("/ws", get(ws_handler))
@@ -743,7 +984,7 @@ async fn main() {
         .unwrap_or_else(|_| "127.0.0.1".to_string());
 
     println!("================================================");
-    println!(" GlassDeck Agent v0.3.1 LIVE ({})", std::env::consts::OS);
+    println!(" GlassDeck Agent v0.4 LIVE ({})", std::env::consts::OS);
     println!(" WebSocket : ws://{lan_ip}:8765/ws");
     println!(" Upload    : POST http://{lan_ip}:8765/api/upload");
     println!("================================================");

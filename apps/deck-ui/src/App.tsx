@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
-  Play, Pause, SkipForward, SkipBack, Volume2, Volume1, VolumeX,
+  Play, Pause, Volume2, Volume1, VolumeX,
   Scissors, Undo2, Redo2, Save, Square, Gamepad2, Film, Cpu,
   Settings, Rewind, FastForward, Brackets, Laptop, Monitor, X,
   Lock, Moon, Camera, Terminal, Code2, Globe, Sparkles,
@@ -20,6 +20,7 @@ import {
   AlwaysOnDisplay,
   playTick,
 } from './components/HardwareTiles';
+import { MediaPlayerCard } from './components/MediaPlayerCard';
 
 type DeckPage = 'core' | 'godot' | 'davinci' | 'system' | 'bridge' | 'desk';
 
@@ -35,6 +36,7 @@ export default function App() {
     updateUrl,
     status,
     telemetry,
+    media,
     godotStats,
     cpuHistory,
     clipboardText,
@@ -78,7 +80,16 @@ export default function App() {
   const activeTele = telemetry[activeHostKey];
   const activeGodot = godotStats[activeHostKey];
 
-  // Auto Context-Switching based on active foreground app
+  // When target is "both", prefer whichever host is actively playing media
+  const activeMedia =
+    target === 'both'
+      ? media.mac?.active
+        ? media.mac
+        : media.win?.active
+          ? media.win
+          : media.mac || media.win
+      : media[activeHostKey];
+
   useEffect(() => {
     if (!autoSwitch) return;
     const appName = (activeTele?.active_app || '').toLowerCase();
@@ -109,7 +120,6 @@ export default function App() {
     <div className="studio-canvas relative h-full w-full flex flex-col landscape:flex-row overflow-hidden safe-shell gap-2.5">
       <div className="studio-grain pointer-events-none fixed inset-0 z-0" />
 
-      {/* Hidden file picker for LAN Clip Drop */}
       <input
         ref={fileInputRef}
         type="file"
@@ -188,7 +198,6 @@ export default function App() {
               ))}
             </div>
 
-            {/* Auto App-Switching Toggle */}
             <button
               onClick={() => {
                 playTick(1180);
@@ -204,7 +213,6 @@ export default function App() {
             </button>
           </div>
 
-          {/* Inline Landscape Telemetry Strip */}
           <div className="hidden landscape:flex items-center gap-2 min-w-0">
             <div className="surface-well rounded-xl px-2.5 py-1 flex items-center gap-2 font-mono text-[11px] tabular">
               <span
@@ -230,7 +238,6 @@ export default function App() {
             </div>
           </div>
 
-          {/* Clock + Portrait Utility Icons */}
           <div className="flex items-center gap-1.5">
             <span className="font-mono text-xs font-medium tabular text-zinc-400 px-1.5">{clock}</span>
             <button
@@ -294,7 +301,7 @@ export default function App() {
         {/* ACTIVE DECK CANVAS */}
         <main className="flex-1 min-h-0 overflow-y-auto no-scrollbar">
           <AnimatePresence mode="wait">
-            {/* 1. CORE STREAM DECK */}
+            {/* 1. CORE DECK: 1/4 STUDIO MEDIA PLAYER + 3x3 ACTION KEYS */}
             {page === 'core' && (
               <motion.div
                 key="core"
@@ -302,22 +309,29 @@ export default function App() {
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -6 }}
                 transition={{ duration: 0.14 }}
-                className="grid grid-cols-3 landscape:grid-cols-4 gap-2 h-full auto-rows-fr"
+                className="flex flex-col landscape:flex-row gap-2 h-full"
               >
-                <KeyTile label="Prev" hotkey="Track" icon={<SkipBack className="w-4 h-4"/>} onPress={() => fire('media.prev')} />
-                <KeyTile label="Play / Pause" hotkey="Media" inverted icon={<Play className="w-4 h-4"/>} onPress={() => fire('media.play_pause')} />
-                <KeyTile label="Next" hotkey="Track" icon={<SkipForward className="w-4 h-4"/>} onPress={() => fire('media.next')} />
-                <KeyTile label="Vol Down" hotkey="Audio" icon={<Volume1 className="w-4 h-4"/>} onPress={() => fire('media.vol_down')} />
+                <MediaPlayerCard
+                  hostLabel={activeHostKey === 'mac' ? 'MacBook' : 'Windows'}
+                  media={activeMedia}
+                  onPrev={() => fire('media.prev')}
+                  onPlayPause={() => fire('media.play_pause')}
+                  onNext={() => fire('media.next')}
+                />
 
-                <KeyTile label="Mute" hotkey="Audio" led="dim" icon={<VolumeX className="w-4 h-4"/>} onPress={() => fire('media.mute')} />
-                <KeyTile label="Vol Up" hotkey="Audio" icon={<Volume2 className="w-4 h-4"/>} onPress={() => fire('media.vol_up')} />
-                <KeyTile label="Godot 4" hotkey="Launch" led="bright" icon={<Gamepad2 className="w-4 h-4"/>} onPress={() => openApp('godot')} />
-                <KeyTile label="DaVinci" hotkey="Launch" led="bright" icon={<Film className="w-4 h-4"/>} onPress={() => openApp('davinci')} />
+                <div className="flex-1 min-w-0 min-h-0 grid grid-cols-3 gap-2 auto-rows-fr">
+                  <KeyTile label="Vol Down" hotkey="Audio" icon={<Volume1 className="w-4 h-4"/>} onPress={() => fire('media.vol_down')} />
+                  <KeyTile label="Mute" hotkey="Audio" led="dim" icon={<VolumeX className="w-4 h-4"/>} onPress={() => fire('media.mute')} />
+                  <KeyTile label="Vol Up" hotkey="Audio" icon={<Volume2 className="w-4 h-4"/>} onPress={() => fire('media.vol_up')} />
 
-                <KeyTile label="VS Code" hotkey="Launch" icon={<Code2 className="w-4 h-4"/>} onPress={() => openApp('vscode')} />
-                <KeyTile label="Terminal" hotkey="Launch" icon={<Terminal className="w-4 h-4"/>} onPress={() => openApp('terminal')} />
-                <KeyTile label="Screenshot" hotkey="Capture" icon={<Camera className="w-4 h-4"/>} onPress={() => fire('sys.screenshot')} />
-                <HoldKeyTile label="Lock Screen" icon={<Lock className="w-4 h-4"/>} onConfirm={() => fire('sys.lock')} />
+                  <KeyTile label="Godot 4" hotkey="Launch" led="bright" icon={<Gamepad2 className="w-4 h-4"/>} onPress={() => openApp('godot')} />
+                  <KeyTile label="DaVinci" hotkey="Launch" led="bright" icon={<Film className="w-4 h-4"/>} onPress={() => openApp('davinci')} />
+                  <KeyTile label="VS Code" hotkey="Launch" icon={<Code2 className="w-4 h-4"/>} onPress={() => openApp('vscode')} />
+
+                  <KeyTile label="Terminal" hotkey="Launch" icon={<Terminal className="w-4 h-4"/>} onPress={() => openApp('terminal')} />
+                  <KeyTile label="Screenshot" hotkey="Capture" icon={<Camera className="w-4 h-4"/>} onPress={() => fire('sys.screenshot')} />
+                  <HoldKeyTile label="Lock Screen" icon={<Lock className="w-4 h-4"/>} onConfirm={() => fire('sys.lock')} />
+                </div>
               </motion.div>
             )}
 
@@ -331,7 +345,6 @@ export default function App() {
                 transition={{ duration: 0.14 }}
                 className="flex flex-col gap-2 h-full"
               >
-                {/* Live Godot 4 Telemetry Strip */}
                 <div className="surface-well rounded-2xl px-3.5 py-2 flex items-center justify-between gap-3 shrink-0 font-mono text-[11px] tabular">
                   <div className="flex items-center gap-2 min-w-0">
                     <span
@@ -404,7 +417,7 @@ export default function App() {
               </motion.div>
             )}
 
-            {/* 3. DAVINCI RESOLVE CREATOR DECK + TOUCH JOG-WHEEL */}
+            {/* 3. DAVINCI RESOLVE CREATOR DECK */}
             {page === 'davinci' && (
               <motion.div
                 key="davinci"
@@ -547,7 +560,6 @@ export default function App() {
                 transition={{ duration: 0.14 }}
                 className="grid grid-cols-1 landscape:grid-cols-2 gap-2.5 h-full"
               >
-                {/* Universal Clipboard + LAN Clip Drop */}
                 <div className="surface-well rounded-2xl p-3 flex flex-col justify-between gap-2">
                   <div className="flex items-center justify-between">
                     <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-zinc-400">
@@ -624,7 +636,6 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Free Claude & Gemini Web Prompt Packers */}
                 <div className="grid grid-cols-2 gap-2 auto-rows-fr">
                   <KeyTile
                     label="Debug GDScript"

@@ -1,5 +1,10 @@
 @import "tailwindcss";
 
+@theme {
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, monospace;
+}
+
 @layer base {
   html,
   body,
@@ -8,51 +13,92 @@
     width: 100%;
     margin: 0;
     padding: 0;
-    background-color: #05060a;
+    background-color: #060608;
+    font-family: var(--font-sans);
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
+    overscroll-behavior: none;
   }
 }
 
-/* Layered optical glass surfaces */
-.glass-tile {
+/* Calibrated overhead silver studio light + ultra-fine grain */
+.studio-canvas {
+  background-color: #060608;
+  background-image:
+    radial-gradient(ellipse 90% 45% at 50% -8%, rgba(255, 255, 255, 0.085) 0%, rgba(255, 255, 255, 0.015) 48%, transparent 100%),
+    radial-gradient(circle at 88% 108%, rgba(255, 90, 31, 0.045) 0%, transparent 45%);
+}
+
+.studio-grain {
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='[http://www.w3.org/2000/svg'%3E%3Cfilter](http://www.w3.org/2000/svg'%3E%3Cfilter) id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.032'/%3E%3C/svg%3E");
+}
+
+/* Machined smoked-sapphire hardware keycap */
+.surface-key {
   background: linear-gradient(
-    145deg,
-    rgba(255, 255, 255, 0.09) 0%,
-    rgba(255, 255, 255, 0.03) 100%
+    180deg,
+    rgba(255, 255, 255, 0.072) 0%,
+    rgba(255, 255, 255, 0.028) 100%
   );
-  backdrop-filter: blur(28px) saturate(180%);
-  -webkit-backdrop-filter: blur(28px) saturate(180%);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.26),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.25),
-    0 12px 32px rgba(0, 0, 0, 0.45);
-}
-
-.glass-well {
-  background: rgba(255, 255, 255, 0.035);
-  backdrop-filter: blur(20px) saturate(150%);
-  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  backdrop-filter: blur(24px) saturate(135%);
+  -webkit-backdrop-filter: blur(24px) saturate(135%);
   border: 1px solid rgba(255, 255, 255, 0.09);
-  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.45);
-}
-
-.glass-pill {
-  background: rgba(255, 255, 255, 0.07);
-  backdrop-filter: blur(24px) saturate(180%);
-  -webkit-backdrop-filter: blur(24px) saturate(180%);
-  border: 1px solid rgba(255, 255, 255, 0.16);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.22),
-    0 8px 24px rgba(0, 0, 0, 0.4);
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.45),
+    0 6px 20px rgba(0, 0, 0, 0.42);
+  transition: border-color 140ms ease, background 140ms ease, box-shadow 140ms ease;
 }
 
-@keyframes ambientDrift {
-  0%, 100% { transform: translate(0%, 0%) scale(1); }
-  50% { transform: translate(6%, -5%) scale(1.08); }
+.surface-key:active {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.11) 0%,
+    rgba(255, 255, 255, 0.05) 100%
+  );
+  border-color: rgba(255, 255, 255, 0.22);
+  box-shadow:
+    inset 0 1px 3px rgba(0, 0, 0, 0.55),
+    0 2px 8px rgba(0, 0, 0, 0.3);
 }
 
-.ambient-orb {
-  animation: ambientDrift 18s ease-in-out infinite;
+/* Recessed instrument panel well */
+.surface-well {
+  background: rgba(255, 255, 255, 0.028);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  box-shadow: inset 0 1px 6px rgba(0, 0, 0, 0.5);
+}
+
+/* Floating titanium control rail */
+.surface-rail {
+  background: rgba(16, 17, 20, 0.78);
+  backdrop-filter: blur(28px) saturate(140%);
+  -webkit-backdrop-filter: blur(28px) saturate(140%);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 12px 32px rgba(0, 0, 0, 0.55);
+}
+
+/* 4-sided iPhone notch & home-bar safe padding */
+.safe-shell {
+  padding-top: max(0.6rem, env(safe-area-inset-top));
+  padding-bottom: max(0.6rem, env(safe-area-inset-bottom));
+  padding-left: max(0.75rem, env(safe-area-inset-left));
+  padding-right: max(0.75rem, env(safe-area-inset-right));
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Hide scrollbars cleanly */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
 }

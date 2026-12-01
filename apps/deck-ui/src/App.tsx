@@ -1,357 +1,788 @@
-import { useState, useCallback, type ReactNode } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Play, Pause, SkipForward, SkipBack, Volume2, Volume1, VolumeX,
-  Scissors, Undo2, Save, Copy, Clipboard, Square, RefreshCw,
-  Gamepad2, Film, Cpu, Settings, ChevronLeft, ChevronRight,
-  Sparkles, Rewind, FastForward, Brackets, Laptop, Monitor, X
+  Scissors, Undo2, Redo2, Save, Square, Gamepad2, Film, Cpu,
+  Settings, Rewind, FastForward, Brackets, Laptop, Monitor, X,
+  Lock, Moon, Camera, Terminal, Code2, Globe, Sparkles,
+  Trash2, ZoomIn, ZoomOut, Flag, Layers, Box, FileCode2,
+  Maximize2, Search, ClipboardCopy, Send, ArrowDownToLine,
+  Activity, StickyNote, SlidersHorizontal, HardDrive, Wifi
 } from 'lucide-react';
-import { useDualHost, type TargetMode, type Telemetry } from './hooks/useDualHost';
+import { useDualHost, type HostKey, type TargetMode } from './hooks/useDualHost';
+import {
+  KeyTile,
+  HoldKeyTile,
+  TouchJogWheel,
+  Sparkline,
+  PomodoroWidget,
+  AlwaysOnDisplay,
+  playTick,
+} from './components/HardwareTiles';
 
-type DeckPage = 'core' | 'godot' | 'davinci';
+type DeckPage = 'core' | 'godot' | 'davinci' | 'system' | 'bridge' | 'desk';
 
-// Subtle synthesized glass tap audio
-let audioCtx: AudioContext | null = null;
-function playGlassClick() {
-  try {
-    if (!audioCtx) audioCtx = new AudioContext();
-    const osc = audioCtx.createOscillator();
-    const gain = audioCtx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(920, audioCtx.currentTime);
-    osc.frequency.exponentialRampToValueAtTime(340, audioCtx.currentTime + 0.035);
-    gain.gain.setValueAtTime(0.06, audioCtx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.04);
-    osc.connect(gain);
-    gain.connect(audioCtx.destination);
-    osc.start();
-    osc.stop(audioCtx.currentTime + 0.045);
-  } catch {
-    // AudioContext blocked until first gesture
-  }
-}
-
-interface GlassButtonProps {
-  label: string;
-  sublabel?: string;
-  icon: ReactNode;
-  accent?: string;
-  span?: string;
-  onPress: () => void;
-}
-
-function GlassButton({ label, sublabel, icon, accent = 'text-white', span = '', onPress }: GlassButtonProps) {
-  return (
-    <motion.button
-      whileTap={{ scale: 0.93 }}
-      transition={{ type: 'spring', stiffness: 520, damping: 28 }}
-      onClick={() => {
-        playGlassClick();
-        onPress();
-      }}
-      className={`glass-tile relative overflow-hidden rounded-3xl p-3.5 flex flex-col items-start justify-between text-left cursor-pointer active:brightness-125 ${span}`}
-    >
-      <div className={`p-2 rounded-2xl bg-white/8 border border-white/10 ${accent}`}>
-        {icon}
-      </div>
-      <div className="mt-2">
-        <div className="text-[13px] font-semibold tracking-tight text-white/95 leading-tight">
-          {label}
-        </div>
-        {sublabel && (
-          <div className="text-[10px] font-medium text-white/45 mt-0.5">{sublabel}</div>
-        )}
-      </div>
-    </motion.button>
-  );
-}
-
-function TelemetryCard({
-  title,
-  connected,
-  data,
-  icon,
-}: {
-  title: string;
-  connected: boolean;
-  data: Telemetry | null;
-  icon: ReactNode;
-}) {
-  const ramPct = data && data.ram_total_gb > 0
-    ? Math.min(100, Math.round((data.ram_used_gb / data.ram_total_gb) * 100))
-    : 0;
-
-  return (
-    <div className="glass-well rounded-3xl p-3.5 flex flex-col justify-between gap-2">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2 text-xs font-semibold text-white/85">
-          {icon}
-          <span className="truncate">{data?.host || title}</span>
-        </div>
-        <span
-          className={`h-2 w-2 rounded-full ${
-            connected
-              ? 'bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.9)]'
-              : 'bg-rose-500/70'
-          }`}
-        />
-      </div>
-
-      {data ? (
-        <div className="grid grid-cols-2 gap-2.5 mt-1">
-          <div>
-            <div className="flex justify-between text-[10px] text-white/55 mb-1">
-              <span>CPU</span>
-              <span className="text-cyan-300 font-semibold">{data.cpu_pct.toFixed(0)}%</span>
-            </div>
-            <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
-              <div
-                className="h-full rounded-full bg-gradient-to-r from-cyan-400 to-blue-500 transition-all duration-500"
-                style={{ width: `${Math.min(100, data.cpu_pct)}%` }}
-              />
-            </div>
-          </div>
-          <div>
-            <div className="flex justify-between text-[10px] text-white/55 mb-1">
-              <span>RAM</span>
-              <span className="text-violet-300 font-semibold">
-                {data.ram_used_gb}/{data.ram_total_gb}G
-              </span>
-            </div>
-            <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
-              <div
-                className="h-full rounded-full bg-gradient-to-r from-violet-400 to-fuchsia-500 transition-all duration-500"
-                style={{ width: `${ramPct}%` }}
-              />
-            </div>
-          </div>
-        </div>
-      ) : (
-        <div className="text-[11px] text-white/35">Waiting for agent...</div>
-      )}
-    </div>
-  );
+function formatUptime(secs: number) {
+  const h = Math.floor(secs / 3600);
+  const m = Math.floor((secs % 3600) / 60);
+  return `${h}h ${m}m`;
 }
 
 export default function App() {
-  const { urls, updateUrl, status, telemetry, trigger } = useDualHost();
+  const {
+    urls,
+    updateUrl,
+    status,
+    telemetry,
+    cpuHistory,
+    clipboardText,
+    setClipboardText,
+    toast,
+    trigger,
+    launch,
+    killProcess,
+    pullClipboard,
+    pushClipboard,
+    packPrompt,
+    saveNote,
+  } = useDualHost();
+
   const [target, setTarget] = useState<TargetMode>('mac');
   const [page, setPage] = useState<DeckPage>('core');
   const [showConfig, setShowConfig] = useState(false);
+  const [aodMode, setAodMode] = useState(false);
   const [macInput, setMacInput] = useState(urls.mac);
   const [winInput, setWinInput] = useState(urls.win);
+  const [noteTag, setNoteTag] = useState('Startup');
+  const [noteBody, setNoteBody] = useState('');
+  const [clock, setClock] = useState('');
+
+  useEffect(() => {
+    const update = () => {
+      setClock(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }));
+    };
+    update();
+    const id = setInterval(update, 15000);
+    return () => clearInterval(id);
+  }, []);
 
   const fire = useCallback((id: string) => trigger(target, id), [target, trigger]);
+  const openApp = useCallback((app: string) => launch(target, app), [target, launch]);
+  const isMacTarget = target === 'mac';
 
-  const saveHosts = () => {
-    updateUrl('mac', macInput);
-    updateUrl('win', winInput);
-    setShowConfig(false);
-  };
+  const navItems: { id: DeckPage; label: string; icon: React.ReactNode }[] = [
+    { id: 'core', label: 'Core', icon: <SlidersHorizontal className="w-4 h-4"/> },
+    { id: 'godot', label: 'Godot', icon: <Gamepad2 className="w-4 h-4"/> },
+    { id: 'davinci', label: 'Resolve', icon: <Film className="w-4 h-4"/> },
+    { id: 'system', label: 'System', icon: <Activity className="w-4 h-4"/> },
+    { id: 'bridge', label: 'Bridge', icon: <Sparkles className="w-4 h-4"/> },
+    { id: 'desk', label: 'Desk', icon: <StickyNote className="w-4 h-4"/> },
+  ];
+
+  const activeHostKey: HostKey = target === 'win' ? 'win' : 'mac';
+  const activeTele = telemetry[activeHostKey];
 
   return (
-    <div className="relative h-full w-full flex flex-col overflow-hidden bg-[#05060A] px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))]">
-      {/* Ambient glass refraction orbs */}
-      <div className="pointer-events-none fixed inset-0 overflow-hidden">
-        <div className="ambient-orb absolute -top-24 -left-24 h-80 w-80 rounded-full bg-indigo-600/25 blur-[110px]" />
-        <div className="ambient-orb absolute top-1/2 -right-24 h-80 w-80 rounded-full bg-cyan-500/20 blur-[120px]" />
-        <div className="ambient-orb absolute -bottom-24 left-1/3 h-72 w-72 rounded-full bg-fuchsia-600/20 blur-[110px]" />
+    <div className="studio-canvas relative h-full w-full flex flex-col landscape:flex-row overflow-hidden safe-shell gap-2.5">
+      {/* Subtle film grain overlay */}
+      <div className="studio-grain pointer-events-none fixed inset-0 z-0" />
+
+      {/* LANDSCAPE LEFT GLASS RAIL (replaces bottom bar in landscape — clears notch completely!) */}
+      <aside className="hidden landscape:flex relative z-20 flex-col justify-between surface-rail rounded-2xl p-1.5 w-[56px] shrink-0">
+        <div className="flex flex-col gap-1">
+          {navItems.map((tab) => {
+            const active = page === tab.id;
+            return (
+              <button
+                key={tab.id}
+                onClick={() => {
+                  playTick(1120);
+                  setPage(tab.id);
+                }}
+                title={tab.label}
+                className={`relative flex flex-col items-center justify-center gap-0.5 py-2 rounded-xl transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-white/[0.12] text-white'
+                    : 'text-zinc-500 hover:text-zinc-300'
+                }`}
+              >
+                {active && (
+                  <span className="absolute left-0 top-2.5 bottom-2.5 w-[2.5px] rounded-r-full bg-[#FF5A1F]" />
+                )}
+                {tab.icon}
+                <span className="text-[8.5px] font-medium tracking-wide">{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-col gap-1 pt-1 border-t border-white/[0.07]">
+          <button
+            onClick={() => setAodMode(true)}
+            className="flex items-center justify-center py-2 rounded-xl text-zinc-500 hover:text-zinc-200 cursor-pointer"
+            title="Always-On Display"
+          >
+            <Moon className="w-4 h-4"/>
+          </button>
+          <button
+            onClick={() => setShowConfig(true)}
+            className="flex items-center justify-center py-2 rounded-xl text-zinc-500 hover:text-zinc-200 cursor-pointer"
+            title="Settings"
+          >
+            <Settings className="w-4 h-4"/>
+          </button>
+        </div>
+      </aside>
+
+      {/* MAIN CONSOLE COLUMN */}
+      <div className="relative z-10 flex-1 min-w-0 min-h-0 flex flex-col gap-2">
+        {/* TOP INSTRUMENT HEADER BAR (Single sleek strip in landscape!) */}
+        <header className="flex items-center justify-between gap-2 shrink-0">
+          {/* Target Host Switcher */}
+          <div className="surface-rail rounded-xl p-1 flex items-center gap-0.5">
+            {(['mac', 'win', 'both'] as TargetMode[]).map((mode) => (
+              <button
+                key={mode}
+                onClick={() => {
+                  playTick(1050);
+                  setTarget(mode);
+                }}
+                className={`px-3 py-1 rounded-lg text-[11px] font-semibold tracking-tight transition-all cursor-pointer ${
+                  target === mode
+                    ? 'bg-[#FF5A1F] text-white shadow-[0_0_16px_rgba(255,90,31,0.35)]'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                {mode === 'mac' ? 'Mac' : mode === 'win' ? 'Win' : 'Both'}
+              </button>
+            ))}
+          </div>
+
+          {/* Inline Live Telemetry Pills (Visible in Landscape right in the header!) */}
+          <div className="hidden landscape:flex items-center gap-2 min-w-0">
+            <div className="surface-well rounded-xl px-2.5 py-1 flex items-center gap-2 font-mono text-[11px] tabular">
+              <span className={`h-1.5 w-1.5 rounded-full ${status.mac ? 'bg-emerald-400' : 'bg-zinc-600'}`} />
+              <span className="text-zinc-400">MAC</span>
+              <span className="text-zinc-100">{telemetry.mac ? `${telemetry.mac.cpu_pct.toFixed(0)}%` : '--'}</span>
+              <span className="text-zinc-600">/</span>
+              <span className="text-zinc-300">
+                {telemetry.mac ? `${telemetry.mac.ram_used_gb}G` : '--'}
+              </span>
+            </div>
+            <div className="surface-well rounded-xl px-2.5 py-1 flex items-center gap-2 font-mono text-[11px] tabular">
+              <span className={`h-1.5 w-1.5 rounded-full ${status.win ? 'bg-emerald-400' : 'bg-zinc-600'}`} />
+              <span className="text-zinc-400">WIN</span>
+              <span className="text-zinc-100">{telemetry.win ? `${telemetry.win.cpu_pct.toFixed(0)}%` : '--'}</span>
+              <span className="text-zinc-600">/</span>
+              <span className="text-zinc-300">
+                {telemetry.win ? `${telemetry.win.ram_used_gb}G` : '--'}
+              </span>
+            </div>
+          </div>
+
+          {/* Right Clock + Portrait Controls */}
+          <div className="flex items-center gap-1.5">
+            <span className="font-mono text-xs font-medium tabular text-zinc-400 px-1.5">
+              {clock}
+            </span>
+            <button
+              onClick={() => setAodMode(true)}
+              className="landscape:hidden surface-rail p-2 rounded-xl text-zinc-400 hover:text-white cursor-pointer"
+              aria-label="AOD"
+            >
+              <Moon className="w-3.5 h-3.5"/>
+            </button>
+            <button
+              onClick={() => setShowConfig(true)}
+              className="landscape:hidden surface-rail p-2 rounded-xl text-zinc-400 hover:text-white cursor-pointer"
+              aria-label="Settings"
+            >
+              <Settings className="w-3.5 h-3.5"/>
+            </button>
+          </div>
+        </header>
+
+        {/* PORTRAIT COMPACT DUAL-HOST TELEMETRY STRIP */}
+        <section className="landscape:hidden grid grid-cols-2 gap-2 shrink-0">
+          {([
+            { key: 'mac' as HostKey, fallback: 'MacBook', icon: <Laptop className="w-3 h-3 text-zinc-400"/> },
+            { key: 'win' as HostKey, fallback: 'Windows', icon: <Monitor className="w-3 h-3 text-zinc-400"/> },
+          ]).map(({ key, fallback, icon }) => {
+            const d = telemetry[key];
+            const ramPct = d && d.ram_total_gb > 0 ? Math.min(100, (d.ram_used_gb / d.ram_total_gb) * 100) : 0;
+            return (
+              <div key={key} className="surface-well rounded-2xl px-3 py-2 flex flex-col gap-1.5 min-w-0">
+                <div className="flex items-center justify-between gap-2 min-w-0">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    {icon}
+                    <span className="text-[11px] font-medium text-zinc-300 truncate">
+                      {d ? (key === 'mac' ? 'MacBook Air' : d.host) : fallback}
+                    </span>
+                  </div>
+                  <span
+                    className={`shrink-0 h-1.5 w-1.5 rounded-full ${
+                      status[key]
+                        ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.85)]'
+                        : 'bg-zinc-600'
+                    }`}
+                  />
+                </div>
+                <div className="flex items-center justify-between font-mono text-[10px] tabular">
+                  <span className="text-zinc-500">
+                    CPU <strong className="text-zinc-100">{d ? `${d.cpu_pct.toFixed(0)}%` : '--'}</strong>
+                  </span>
+                  <span className="text-zinc-500">
+                    RAM <strong className="text-zinc-200">{d ? `${d.ram_used_gb}/${d.ram_total_gb}G` : '--'}</strong>
+                  </span>
+                </div>
+                <div className="h-[3px] rounded-full bg-white/[0.07] overflow-hidden">
+                  <div
+                    className="h-full bg-zinc-200 transition-all duration-500"
+                    style={{ width: `${ramPct}%` }}
+                  />
+                </div>
+              </div>
+            );
+          })}
+        </section>
+
+        {/* ACTIVE DECK CANVAS */}
+        <main className="flex-1 min-h-0 overflow-y-auto no-scrollbar">
+          <AnimatePresence mode="wait">
+            {/* 1. CORE STREAM DECK + LAUNCHERS + POWER GUARD */}
+            {page === 'core' && (
+              <motion.div
+                key="core"
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.14 }}
+                className="grid grid-cols-3 landscape:grid-cols-4 gap-2 h-full auto-rows-fr"
+              >
+                <KeyTile label="Prev" hotkey="Track" icon={<SkipBack className="w-4 h-4"/>} onPress={() => fire('media.prev')} />
+                <KeyTile label="Play / Pause" hotkey="Media" highlight icon={<Play className="w-4 h-4"/>} onPress={() => fire('media.play_pause')} />
+                <KeyTile label="Next" hotkey="Track" icon={<SkipForward className="w-4 h-4"/>} onPress={() => fire('media.next')} />
+                <KeyTile label="Vol Down" hotkey="Audio" icon={<Volume1 className="w-4 h-4"/>} onPress={() => fire('media.vol_down')} />
+
+                <KeyTile label="Mute" hotkey="Audio" led="red" icon={<VolumeX className="w-4 h-4"/>} onPress={() => fire('media.mute')} />
+                <KeyTile label="Vol Up" hotkey="Audio" icon={<Volume2 className="w-4 h-4"/>} onPress={() => fire('media.vol_up')} />
+                <KeyTile label="Godot 4" hotkey="Launch" led="green" icon={<Gamepad2 className="w-4 h-4"/>} onPress={() => openApp('godot')} />
+                <KeyTile label="DaVinci" hotkey="Launch" led="amber" icon={<Film className="w-4 h-4"/>} onPress={() => openApp('davinci')} />
+
+                <KeyTile label="VS Code" hotkey="Launch" icon={<Code2 className="w-4 h-4"/>} onPress={() => openApp('vscode')} />
+                <KeyTile label="Terminal" hotkey="Launch" icon={<Terminal className="w-4 h-4"/>} onPress={() => openApp('terminal')} />
+                <KeyTile label="Screenshot" hotkey="Capture" icon={<Camera className="w-4 h-4"/>} onPress={() => fire('sys.screenshot')} />
+                <HoldKeyTile label="Lock Screen" icon={<Lock className="w-4 h-4"/>} onConfirm={() => fire('sys.lock')} />
+              </motion.div>
+            )}
+
+            {/* 2. GODOT 4 DECK (FIXED MACOS + WINDOWS SHORTCUTS) */}
+            {page === 'godot' && (
+              <motion.div
+                key="godot"
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.14 }}
+                className="grid grid-cols-2 landscape:grid-cols-4 gap-2 h-full auto-rows-fr"
+              >
+                <KeyTile
+                  label="Play Project"
+                  hotkey={isMacTarget ? 'Cmd + B' : 'F5'}
+                  highlight
+                  led="green"
+                  span="col-span-2"
+                  icon={<Play className="w-4 h-4"/>}
+                  onPress={() => fire('godot.play')}
+                />
+                <KeyTile
+                  label="Play Scene"
+                  hotkey={isMacTarget ? 'Cmd + R' : 'F6'}
+                  led="signal"
+                  icon={<Gamepad2 className="w-4 h-4"/>}
+                  onPress={() => fire('godot.play_scene')}
+                />
+                <KeyTile
+                  label="Stop Game"
+                  hotkey={isMacTarget ? 'Cmd + .' : 'F8'}
+                  led="red"
+                  icon={<Square className="w-4 h-4"/>}
+                  onPress={() => fire('godot.stop')}
+                />
+
+                <KeyTile
+                  label="2D View"
+                  hotkey={isMacTarget ? 'Opt + 1' : 'Ctrl + F1'}
+                  icon={<Layers className="w-4 h-4"/>}
+                  onPress={() => fire('godot.view_2d')}
+                />
+                <KeyTile
+                  label="3D View"
+                  hotkey={isMacTarget ? 'Opt + 2' : 'Ctrl + F2'}
+                  icon={<Box className="w-4 h-4"/>}
+                  onPress={() => fire('godot.view_3d')}
+                />
+                <KeyTile
+                  label="Script"
+                  hotkey={isMacTarget ? 'Opt + 3' : 'Ctrl + F3'}
+                  icon={<FileCode2 className="w-4 h-4"/>}
+                  onPress={() => fire('godot.view_script')}
+                />
+                <KeyTile
+                  label="Pause"
+                  hotkey={isMacTarget ? 'Cmd+Ctrl+Y' : 'F7'}
+                  led="amber"
+                  icon={<Pause className="w-4 h-4"/>}
+                  onPress={() => fire('godot.pause')}
+                />
+
+                <KeyTile
+                  label="Save All"
+                  hotkey="Shift+Alt+S"
+                  led="green"
+                  icon={<Save className="w-4 h-4"/>}
+                  onPress={() => fire('godot.save_all')}
+                />
+                <KeyTile
+                  label="Quick Open"
+                  hotkey="Mod+Shift+O"
+                  icon={<Search className="w-4 h-4"/>}
+                  onPress={() => fire('godot.quick_open')}
+                />
+                <KeyTile
+                  label="Focus Mode"
+                  hotkey="Distraction Free"
+                  icon={<Maximize2 className="w-4 h-4"/>}
+                  onPress={() => fire('godot.focus')}
+                />
+                <KeyTile
+                  label="Undo"
+                  hotkey="Mod + Z"
+                  icon={<Undo2 className="w-4 h-4"/>}
+                  onPress={() => fire('sys.undo')}
+                />
+              </motion.div>
+            )}
+
+            {/* 3. DAVINCI RESOLVE CREATOR DECK + TOUCH JOG-WHEEL */}
+            {page === 'davinci' && (
+              <motion.div
+                key="davinci"
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.14 }}
+                className="grid grid-cols-3 landscape:grid-cols-4 gap-2 h-full auto-rows-fr"
+              >
+                <TouchJogWheel onStep={(dir) => fire(dir === 'next' ? 'davinci.frame_next' : 'davinci.frame_prev')}/>
+                <KeyTile label="Blade Cut" hotkey="Mod + B" highlight led="amber" icon={<Scissors className="w-4 h-4"/>} onPress={() => fire('davinci.blade')} />
+                <KeyTile label="Play / Stop" hotkey="Space" icon={<Play className="w-4 h-4"/>} onPress={() => fire('davinci.play_stop')} />
+
+                <KeyTile label="Shuttle J" hotkey="Reverse" icon={<Rewind className="w-4 h-4"/>} onPress={() => fire('davinci.shuttle_rev')} />
+                <KeyTile label="Stop K" hotkey="Hold" icon={<Square className="w-4 h-4"/>} onPress={() => fire('davinci.shuttle_stop')} />
+                <KeyTile label="Shuttle L" hotkey="Forward" icon={<FastForward className="w-4 h-4"/>} onPress={() => fire('davinci.shuttle_fwd')} />
+                <KeyTile label="Ripple Del" hotkey="Shift+Del" led="red" icon={<Trash2 className="w-4 h-4"/>} onPress={() => fire('davinci.ripple_del')} />
+
+                <KeyTile label="Mark In" hotkey="I" icon={<Brackets className="w-4 h-4"/>} onPress={() => fire('davinci.mark_in')} />
+                <KeyTile label="Mark Out" hotkey="O" icon={<Brackets className="w-4 h-4"/>} onPress={() => fire('davinci.mark_out')} />
+                <KeyTile label="Marker" hotkey="M" led="signal" icon={<Flag className="w-4 h-4"/>} onPress={() => fire('davinci.marker')} />
+                <KeyTile label="Dissolve" hotkey="Mod + T" icon={<Sparkles className="w-4 h-4"/>} onPress={() => fire('davinci.dissolve')} />
+
+                <KeyTile label="Zoom Out" hotkey="Mod + -" icon={<ZoomOut className="w-4 h-4"/>} onPress={() => fire('davinci.zoom_out')} />
+                <KeyTile label="Zoom In" hotkey="Mod + +" icon={<ZoomIn className="w-4 h-4"/>} onPress={() => fire('davinci.zoom_in')} />
+                <KeyTile label="Undo" hotkey="Mod + Z" icon={<Undo2 className="w-4 h-4"/>} onPress={() => fire('sys.undo')} />
+                <KeyTile label="Redo" hotkey="Shift+Mod+Z" icon={<Redo2 className="w-4 h-4"/>} onPress={() => fire('sys.redo')} />
+              </motion.div>
+            )}
+
+            {/* 4. SYSTEM TELEMETRY & PROCESS KILLER */}
+            {page === 'system' && (
+              <motion.div
+                key="system"
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.14 }}
+                className="grid grid-cols-1 landscape:grid-cols-2 gap-2.5 h-full"
+              >
+                {/* Left Column: Sparklines + Disk + Network */}
+                <div className="flex flex-col gap-2">
+                  <div className="grid grid-cols-2 gap-2">
+                    {(['mac', 'win'] as HostKey[]).map((k) => {
+                      const d = telemetry[k];
+                      return (
+                        <div key={k} className="surface-well rounded-2xl p-3 flex flex-col gap-1.5">
+                          <div className="flex items-center justify-between font-mono text-[10px] uppercase tracking-wider">
+                            <span className="text-zinc-400">{k === 'mac' ? 'MacBook' : 'Windows'}</span>
+                            <span className="text-zinc-100 tabular font-semibold">
+                              {d ? `${d.cpu_pct.toFixed(0)}%` : '--'}
+                            </span>
+                          </div>
+                          <Sparkline data={cpuHistory[k]} accent={k === 'mac' ? '#F4F4F6' : '#FF5A1F'} />
+                          <div className="flex justify-between font-mono text-[9.5px] text-zinc-500 tabular">
+                            <span>RAM {d ? `${d.ram_used_gb}/${d.ram_total_gb}G` : '--'}</span>
+                            <span>{d ? formatUptime(d.uptime_secs) : '--'}</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Disk & Network for active target */}
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="surface-well rounded-2xl p-3 flex flex-col justify-between gap-1">
+                      <div className="flex items-center gap-1.5 text-zinc-400 font-mono text-[10px] uppercase">
+                        <HardDrive className="w-3.5 h-3.5"/>
+                        <span>Storage ({activeHostKey})</span>
+                      </div>
+                      <div className="font-mono text-sm font-semibold tabular text-zinc-100">
+                        {activeTele ? `${activeTele.disk_used_gb} / ${activeTele.disk_total_gb} GB` : '--'}
+                      </div>
+                    </div>
+
+                    <div className="surface-well rounded-2xl p-3 flex flex-col justify-between gap-1">
+                      <div className="flex items-center gap-1.5 text-zinc-400 font-mono text-[10px] uppercase">
+                        <Wifi className="w-3.5 h-3.5"/>
+                        <span>Net I/O ({activeHostKey})</span>
+                      </div>
+                      <div className="font-mono text-xs tabular text-zinc-200">
+                        {activeTele
+                          ? `↓ ${activeTele.net_rx_kbps}  ↑ ${activeTele.net_tx_kbps} KB/s`
+                          : '--'}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Right Column: Live Top Processes + Process Killer */}
+                <div className="surface-well rounded-2xl p-3 flex flex-col gap-2 min-h-[160px]">
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-zinc-400">
+                      Top Processes · {activeHostKey.toUpperCase()}
+                    </span>
+                    <span className="font-mono text-[9.5px] text-zinc-600">TAP × TO KILL</span>
+                  </div>
+                  <div className="flex flex-col gap-1.5 overflow-y-auto no-scrollbar">
+                    {activeTele?.top_procs?.length ? (
+                      activeTele.top_procs.map((p) => (
+                        <div
+                          key={p.pid}
+                          className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-white/[0.03] border border-white/[0.05]"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-medium text-zinc-200 truncate">{p.name}</div>
+                            <div className="font-mono text-[9.5px] text-zinc-500 tabular">
+                              PID {p.pid} · {p.mem_mb} MB
+                            </div>
+                          </div>
+                          <span className="font-mono text-[11px] tabular text-zinc-300 shrink-0">
+                            {p.cpu_pct.toFixed(1)}%
+                          </span>
+                          <button
+                            onClick={() => {
+                              playTick(680);
+                              killProcess(activeHostKey, p.pid);
+                            }}
+                            className="p-1.5 rounded-lg bg-rose-500/10 border border-rose-500/20 text-rose-400 hover:bg-rose-500/25 cursor-pointer"
+                            title={`Kill ${p.name}`}
+                          >
+                            <X className="w-3 h-3"/>
+                          </button>
+                        </div>
+                      ))
+                    ) : (
+                      <div className="text-xs text-zinc-600 py-4 text-center">Waiting for host telemetry...</div>
+                    )}
+                  </div>
+                </div>
+              </motion.div>
+            )}
+
+            {/* 5. DUAL-PC BRIDGE + FREE WEB AI PROMPT PACKER */}
+            {page === 'bridge' && (
+              <motion.div
+                key="bridge"
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.14 }}
+                className="grid grid-cols-1 landscape:grid-cols-2 gap-2.5 h-full"
+              >
+                {/* Universal Clipboard Relay */}
+                <div className="surface-well rounded-2xl p-3 flex flex-col justify-between gap-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-zinc-400">
+                      Universal Clipboard Relay
+                    </span>
+                    <div className="flex gap-1">
+                      <button
+                        onClick={() => {
+                          playTick(1100);
+                          pullClipboard('mac');
+                        }}
+                        className="px-2 py-1 rounded-lg bg-white/[0.06] text-[10px] font-mono text-zinc-300 flex items-center gap-1 cursor-pointer"
+                      >
+                        <ArrowDownToLine className="w-3 h-3"/> Mac
+                      </button>
+                      <button
+                        onClick={() => {
+                          playTick(1100);
+                          pullClipboard('win');
+                        }}
+                        className="px-2 py-1 rounded-lg bg-white/[0.06] text-[10px] font-mono text-zinc-300 flex items-center gap-1 cursor-pointer"
+                      >
+                        <ArrowDownToLine className="w-3 h-3"/> Win
+                      </button>
+                    </div>
+                  </div>
+
+                  <textarea
+                    value={clipboardText}
+                    onChange={(e) => setClipboardText(e.target.value)}
+                    placeholder="Pull clipboard from Mac/Windows or type text/links to beam..."
+                    className="flex-1 min-h-[72px] w-full rounded-xl bg-black/45 border border-white/[0.08] p-2.5 font-mono text-xs text-zinc-200 outline-none focus:border-[#FF5A1F]/60 resize-none"
+                  />
+
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <button
+                      onClick={() => {
+                        playTick(1200);
+                        pushClipboard('mac', clipboardText, false);
+                      }}
+                      className="py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] text-[11px] font-medium text-zinc-100 flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <ClipboardCopy className="w-3 h-3"/> To Mac
+                    </button>
+                    <button
+                      onClick={() => {
+                        playTick(1200);
+                        pushClipboard('win', clipboardText, false);
+                      }}
+                      className="py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] text-[11px] font-medium text-zinc-100 flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <ClipboardCopy className="w-3 h-3"/> To Win
+                    </button>
+                    <button
+                      onClick={() => {
+                        playTick(1350);
+                        pushClipboard(target, clipboardText, true);
+                      }}
+                      className="py-1.5 rounded-xl bg-[#FF5A1F] text-[11px] font-semibold text-white flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <Send className="w-3 h-3"/> Paste
+                    </button>
+                  </div>
+                </div>
+
+                {/* Free Claude & Gemini Web Prompt Packers */}
+                <div className="grid grid-cols-2 gap-2 auto-rows-fr">
+                  <KeyTile
+                    label="Debug GDScript"
+                    hotkey="Pack + Claude"
+                    highlight
+                    icon={<Gamepad2 className="w-4 h-4"/>}
+                    onPress={() => packPrompt(target, 'godot_debug', 'claude')}
+                  />
+                  <KeyTile
+                    label="Code Review"
+                    hotkey="Pack + Gemini"
+                    led="signal"
+                    icon={<Code2 className="w-4 h-4"/>}
+                    onPress={() => packPrompt(target, 'code_review', 'gemini')}
+                  />
+                  <KeyTile
+                    label="Moto Reel Hook"
+                    hotkey="Pack + Claude"
+                    icon={<Film className="w-4 h-4"/>}
+                    onPress={() => packPrompt(target, 'moto_hook', 'claude')}
+                  />
+                  <KeyTile
+                    label="Startup Roast"
+                    hotkey="Pack + Gemini"
+                    icon={<Sparkles className="w-4 h-4"/>}
+                    onPress={() => packPrompt(target, 'startup_roast', 'gemini')}
+                  />
+                  <KeyTile label="Claude Web" hotkey="Open Tab" icon={<Globe className="w-4 h-4"/>} onPress={() => openApp('claude')} />
+                  <KeyTile label="Gemini Web" hotkey="Open Tab" icon={<Globe className="w-4 h-4"/>} onPress={() => openApp('gemini')} />
+                </div>
+              </motion.div>
+            )}
+
+            {/* 6. DESK UTILITIES (POMODORO + VAULT + POWER) */}
+            {page === 'desk' && (
+              <motion.div
+                key="desk"
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.14 }}
+                className="grid grid-cols-1 landscape:grid-cols-2 gap-2.5 h-full"
+              >
+                <div className="flex flex-col gap-2">
+                  <PomodoroWidget/>
+                  <div className="grid grid-cols-2 gap-2">
+                    <KeyTile label="YouTube" hotkey="Launch" icon={<Globe className="w-4 h-4"/>} onPress={() => openApp('youtube')} />
+                    <HoldKeyTile label="Sleep Laptop" icon={<Moon className="w-4 h-4"/>} onConfirm={() => fire('sys.sleep')} />
+                  </div>
+                </div>
+
+                {/* Quick Startup / Idea Capture -> ~/GlassDeck/notes.md */}
+                <div className="surface-well rounded-2xl p-3 flex flex-col justify-between gap-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-zinc-400">
+                      Idea Vault · ~/GlassDeck/notes.md
+                    </span>
+                    <div className="flex gap-1">
+                      {['Startup', 'Game', 'Reel'].map((t) => (
+                        <button
+                          key={t}
+                          onClick={() => setNoteTag(t)}
+                          className={`px-2 py-0.5 rounded-md font-mono text-[10px] cursor-pointer ${
+                            noteTag === t
+                              ? 'bg-[#FF5A1F] text-white'
+                              : 'bg-white/[0.06] text-zinc-400'
+                          }`}
+                        >
+                          {t}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <textarea
+                    value={noteBody}
+                    onChange={(e) => setNoteBody(e.target.value)}
+                    placeholder="Capture a startup idea, Godot mechanic, or motorcycle reel concept..."
+                    className="flex-1 min-h-[76px] w-full rounded-xl bg-black/45 border border-white/[0.08] p-2.5 text-xs text-zinc-200 outline-none focus:border-[#FF5A1F]/60 resize-none"
+                  />
+
+                  <button
+                    onClick={() => {
+                      if (!noteBody.trim()) return;
+                      playTick(1300);
+                      saveNote(target, noteTag, noteBody.trim());
+                      setNoteBody('');
+                    }}
+                    className="w-full py-2 rounded-xl bg-white text-black font-semibold text-xs cursor-pointer active:scale-[0.98] transition-transform"
+                  >
+                    Save to {target === 'both' ? 'Both Laptops' : target.toUpperCase()} Vault
+                  </button>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </main>
+
+        {/* PORTRAIT BOTTOM DOCK */}
+        <nav className="landscape:hidden relative z-20 flex justify-center shrink-0">
+          <div className="surface-rail rounded-2xl p-1 flex items-center gap-0.5 w-full justify-between">
+            {navItems.map((tab) => {
+              const active = page === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  onClick={() => {
+                    playTick(1120);
+                    setPage(tab.id);
+                  }}
+                  className={`flex-1 flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl transition-colors cursor-pointer ${
+                    active ? 'bg-white/[0.12] text-white' : 'text-zinc-500'
+                  }`}
+                >
+                  <span className={active ? 'text-[#FF5A1F]' : ''}>{tab.icon}</span>
+                  <span className="text-[9.5px] font-medium">{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
       </div>
 
-      {/* Top Glass Header */}
-      <header className="relative z-10 flex items-center justify-between gap-2 mb-3">
-        <div className="glass-pill rounded-full p-1 flex items-center gap-1">
-          {(['mac', 'win', 'both'] as TargetMode[]).map((mode) => (
-            <button
-              key={mode}
-              onClick={() => {
-                playGlassClick();
-                setTarget(mode);
-              }}
-              className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-all cursor-pointer ${
-                target === mode
-                  ? 'bg-white/20 text-white shadow-sm'
-                  : 'text-white/50 hover:text-white/80'
-              }`}
-            >
-              {mode === 'mac' ? 'MacBook' : mode === 'win' ? 'Windows' : 'Both'}
-            </button>
-          ))}
-        </div>
+      {/* TOAST FEEDBACK PILL */}
+      <AnimatePresence>
+        {toast && (
+          <motion.div
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 12 }}
+            className="fixed bottom-16 landscape:bottom-4 left-1/2 -translate-x-1/2 z-40 surface-rail rounded-full px-4 py-1.5 font-mono text-[11px] text-zinc-100 border-[#FF5A1F]/40"
+          >
+            {toast}
+          </motion.div>
+        )}
+      </AnimatePresence>
 
-        <button
-          onClick={() => setShowConfig(true)}
-          className="glass-pill p-2.5 rounded-full text-white/75 hover:text-white cursor-pointer"
-          aria-label="Host Settings"
-        >
-          <Settings className="w-4 h-4" />
-        </button>
-      </header>
+      {/* ALWAYS-ON DISPLAY OVERLAY */}
+      <AnimatePresence>
+        {aodMode && (
+          <AlwaysOnDisplay
+            mac={telemetry.mac}
+            win={telemetry.win}
+            onExit={() => setAodMode(false)}
+          />
+        )}
+      </AnimatePresence>
 
-      {/* Dual-Host Live Telemetry Strip */}
-      <section className="relative z-10 grid grid-cols-2 gap-2.5 mb-3">
-        <TelemetryCard
-          title="MacBook Air"
-          connected={status.mac}
-          data={telemetry.mac}
-          icon={<Laptop className="w-3.5 h-3.5 text-cyan-300" />}
-        />
-        <TelemetryCard
-          title="Windows PC"
-          connected={status.win}
-          data={telemetry.win}
-          icon={<Monitor className="w-3.5 h-3.5 text-violet-300" />}
-        />
-      </section>
-
-      {/* Main Deck Grid */}
-      <main className="relative z-10 flex-1 overflow-y-auto">
-        <AnimatePresence mode="wait">
-          {page === 'core' && (
-            <motion.div
-              key="core"
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -8 }}
-              transition={{ duration: 0.18 }}
-              className="grid grid-cols-3 sm:grid-cols-4 gap-2.5 h-full auto-rows-fr"
-            >
-              <GlassButton label="Prev" icon={<SkipBack className="w-5 h-5" />} onPress={() => fire('media.prev')} />
-              <GlassButton label="Play / Pause" accent="text-cyan-300" icon={<Play className="w-5 h-5" />} onPress={() => fire('media.play_pause')} />
-              <GlassButton label="Next" icon={<SkipForward className="w-5 h-5" />} onPress={() => fire('media.next')} />
-
-              <GlassButton label="Vol Down" icon={<Volume1 className="w-5 h-5" />} onPress={() => fire('media.vol_down')} />
-              <GlassButton label="Mute" accent="text-rose-300" icon={<VolumeX className="w-5 h-5" />} onPress={() => fire('media.mute')} />
-              <GlassButton label="Vol Up" icon={<Volume2 className="w-5 h-5" />} onPress={() => fire('media.vol_up')} />
-
-              <GlassButton label="Save" sublabel="Cmd / Ctrl + S" accent="text-emerald-300" icon={<Save className="w-5 h-5" />} onPress={() => fire('sys.save')} />
-              <GlassButton label="Copy" sublabel="Cmd / Ctrl + C" icon={<Copy className="w-5 h-5" />} onPress={() => fire('sys.copy')} />
-              <GlassButton label="Paste" sublabel="Cmd / Ctrl + V" icon={<Clipboard className="w-5 h-5" />} onPress={() => fire('sys.paste')} />
-            </motion.div>
-          )}
-
-          {page === 'godot' && (
-            <motion.div
-              key="godot"
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -8 }}
-              transition={{ duration: 0.18 }}
-              className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 h-full auto-rows-fr"
-            >
-              <GlassButton label="Play Project" sublabel="F5" accent="text-emerald-300" span="col-span-2" icon={<Play className="w-6 h-6" />} onPress={() => fire('godot.play')} />
-              <GlassButton label="Play Scene" sublabel="F6" accent="text-cyan-300" icon={<Gamepad2 className="w-5 h-5" />} onPress={() => fire('godot.play_scene')} />
-              <GlassButton label="Stop Game" sublabel="F8" accent="text-rose-400" icon={<Square className="w-5 h-5" />} onPress={() => fire('godot.stop')} />
-              <GlassButton label="Save Scene" sublabel="Cmd/Ctrl + S" accent="text-amber-300" icon={<Save className="w-5 h-5" />} onPress={() => fire('sys.save')} />
-              <GlassButton label="Reload" sublabel="Shift+Mod+R" accent="text-violet-300" icon={<RefreshCw className="w-5 h-5" />} onPress={() => fire('godot.reload')} />
-            </motion.div>
-          )}
-
-          {page === 'davinci' && (
-            <motion.div
-              key="davinci"
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -8 }}
-              transition={{ duration: 0.18 }}
-              className="grid grid-cols-3 sm:grid-cols-4 gap-2.5 h-full auto-rows-fr"
-            >
-              <GlassButton label="Blade Cut" sublabel="Mod + B" accent="text-amber-300" icon={<Scissors className="w-5 h-5" />} onPress={() => fire('davinci.blade')} />
-              <GlassButton label="Play / Stop" sublabel="Space" accent="text-cyan-300" icon={<Pause className="w-5 h-5" />} onPress={() => fire('davinci.play_stop')} />
-              <GlassButton label="Undo" sublabel="Mod + Z" accent="text-rose-300" icon={<Undo2 className="w-5 h-5" />} onPress={() => fire('sys.undo')} />
-
-              <GlassButton label="Shuttle J" sublabel="Reverse" icon={<Rewind className="w-5 h-5" />} onPress={() => fire('davinci.shuttle_rev')} />
-              <GlassButton label="Stop K" sublabel="Hold" icon={<Square className="w-5 h-5" />} onPress={() => fire('davinci.shuttle_stop')} />
-              <GlassButton label="Shuttle L" sublabel="Forward" icon={<FastForward className="w-5 h-5" />} onPress={() => fire('davinci.shuttle_fwd')} />
-
-              <GlassButton label="Mark In" sublabel="I" icon={<Brackets className="w-5 h-5" />} onPress={() => fire('davinci.mark_in')} />
-              <GlassButton label="Dissolve" sublabel="Mod + T" accent="text-fuchsia-300" icon={<Sparkles className="w-5 h-5" />} onPress={() => fire('davinci.dissolve')} />
-              <GlassButton label="Mark Out" sublabel="O" icon={<Brackets className="w-5 h-5" />} onPress={() => fire('davinci.mark_out')} />
-
-              <GlassButton label="-1 Frame" sublabel="Left Arrow" icon={<ChevronLeft className="w-5 h-5" />} onPress={() => fire('davinci.frame_prev')} />
-              <GlassButton label="Save Edit" sublabel="Mod + S" accent="text-emerald-300" icon={<Save className="w-5 h-5" />} onPress={() => fire('sys.save')} />
-              <GlassButton label="+1 Frame" sublabel="Right Arrow" icon={<ChevronRight className="w-5 h-5" />} onPress={() => fire('davinci.frame_next')} />
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </main>
-
-      {/* Bottom Floating Glass Dock */}
-      <nav className="relative z-10 mt-3 flex justify-center">
-        <div className="glass-pill rounded-full p-1.5 flex items-center gap-1.5">
-          {[
-            { id: 'core' as DeckPage, label: 'Core', icon: <Cpu className="w-4 h-4" /> },
-            { id: 'godot' as DeckPage, label: 'Godot 4', icon: <Gamepad2 className="w-4 h-4" /> },
-            { id: 'davinci' as DeckPage, label: 'DaVinci', icon: <Film className="w-4 h-4" /> },
-          ].map((tab) => (
-            <button
-              key={tab.id}
-              onClick={() => {
-                playGlassClick();
-                setPage(tab.id);
-              }}
-              className={`flex items-center gap-2 px-4 py-2 rounded-full text-xs font-semibold transition-all cursor-pointer ${
-                page === tab.id
-                  ? 'bg-white/20 text-white shadow-sm'
-                  : 'text-white/50 hover:text-white/80'
-              }`}
-            >
-              {tab.icon}
-              <span>{tab.label}</span>
-            </button>
-          ))}
-        </div>
-      </nav>
-
-      {/* Host Connection Modal */}
+      {/* HOST CONNECTION MODAL */}
       <AnimatePresence>
         {showConfig && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-md p-4"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-4"
           >
             <motion.div
-              initial={{ scale: 0.94, opacity: 0 }}
+              initial={{ scale: 0.95, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.94, opacity: 0 }}
-              className="glass-tile w-full max-w-md rounded-3xl p-5 space-y-4"
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="surface-rail w-full max-w-md rounded-3xl p-5 space-y-4"
             >
               <div className="flex items-center justify-between">
-                <h2 className="text-base font-semibold">Connected Workstations</h2>
+                <div className="flex items-center gap-2">
+                  <Cpu className="w-4 h-4 text-[#FF5A1F]"/>
+                  <h2 className="text-sm font-semibold tracking-tight">Connected Workstations</h2>
+                </div>
                 <button
                   onClick={() => setShowConfig(false)}
-                  className="p-1.5 rounded-full bg-white/10 text-white/70 cursor-pointer"
+                  className="p-1.5 rounded-full bg-white/10 text-zinc-400 cursor-pointer"
                 >
-                  <X className="w-4 h-4" />
+                  <X className="w-4 h-4"/>
                 </button>
               </div>
 
               <div className="space-y-3">
                 <div>
-                  <label className="text-xs text-white/60 block mb-1">MacBook Agent WebSocket URL</label>
+                  <label className="font-mono text-[10px] uppercase tracking-wider text-zinc-400 block mb-1">
+                    MacBook Agent WS
+                  </label>
                   <input
                     value={macInput}
                     onChange={(e) => setMacInput(e.target.value)}
                     placeholder="ws://192.168.1.10:8765/ws"
-                    className="w-full rounded-2xl bg-black/40 border border-white/15 px-3.5 py-2.5 text-sm text-white outline-none focus:border-cyan-400"
+                    className="w-full rounded-xl bg-black/50 border border-white/10 px-3.5 py-2.5 font-mono text-xs text-white outline-none focus:border-[#FF5A1F]"
                   />
                 </div>
                 <div>
-                  <label className="text-xs text-white/60 block mb-1">Windows Agent WebSocket URL</label>
+                  <label className="font-mono text-[10px] uppercase tracking-wider text-zinc-400 block mb-1">
+                    Windows Agent WS
+                  </label>
                   <input
                     value={winInput}
                     onChange={(e) => setWinInput(e.target.value)}
                     placeholder="ws://192.168.1.15:8765/ws"
-                    className="w-full rounded-2xl bg-black/40 border border-white/15 px-3.5 py-2.5 text-sm text-white outline-none focus:border-violet-400"
+                    className="w-full rounded-xl bg-black/50 border border-white/10 px-3.5 py-2.5 font-mono text-xs text-white outline-none focus:border-[#FF5A1F]"
                   />
                 </div>
               </div>
 
               <button
-                onClick={saveHosts}
-                className="w-full py-2.5 rounded-2xl bg-white text-black font-semibold text-sm cursor-pointer active:scale-98 transition-transform"
+                onClick={() => {
+                  updateUrl('mac', macInput);
+                  updateUrl('win', winInput);
+                  setShowConfig(false);
+                }}
+                className="w-full py-2.5 rounded-xl bg-[#FF5A1F] text-white font-semibold text-xs tracking-wide cursor-pointer"
               >
                 Save & Reconnect
               </button>

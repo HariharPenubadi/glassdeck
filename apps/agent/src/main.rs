@@ -2,7 +2,7 @@ use arboard::Clipboard;
 use axum::{
     Router,
     extract::{
-        Path, State,
+        DefaultBodyLimit, Multipart, Path, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
     http::StatusCode,
@@ -19,9 +19,12 @@ use std::{
     fs::{self, OpenOptions},
     io::Write,
     net::SocketAddr,
-    path::PathBuf,
+    path::{Path as StdPath, PathBuf},
     process::Command,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use sysinfo::{Disks, Networks, Pid, ProcessesToUpdate, System};
@@ -31,6 +34,7 @@ use tower_http::cors::CorsLayer;
 #[derive(Clone)]
 struct AppState {
     tx: broadcast::Sender<String>,
+    last_godot_ms: Arc<AtomicU64>,
 }
 
 #[derive(Serialize, Clone)]
@@ -47,6 +51,7 @@ struct TelemetryEvent {
     event_type: &'static str,
     host: String,
     os: &'static str,
+    active_app: String,
     cpu_pct: f32,
     ram_used_gb: f32,
     ram_total_gb: f32,
@@ -56,6 +61,23 @@ struct TelemetryEvent {
     net_tx_kbps: f32,
     uptime_secs: u64,
     top_procs: Vec<ProcessInfo>,
+}
+
+#[derive(Serialize)]
+struct GodotStatsEvent {
+    #[serde(rename = "type")]
+    event_type: &'static str,
+    scene: String,
+    fps: f32,
+    nodes: u32,
+    playing: bool,
+}
+
+#[derive(Serialize)]
+struct GodotCmdEvent {
+    #[serde(rename = "type")]
+    event_type: &'static str,
+    id: String,
 }
 
 #[derive(Serialize)]
@@ -89,12 +111,86 @@ enum ClientCommand {
     PackPrompt { preset: String, open_url: Option<String> },
     #[serde(rename = "save_note")]
     SaveNote { tag: String, text: String },
+    #[serde(rename = "godot_stats")]
+    GodotStats {
+        scene: String,
+        fps: f32,
+        nodes: u32,
+        playing: bool,
+    },
 }
 
 #[cfg(target_os = "macos")]
 const PRIMARY_MOD: Key = Key::Meta;
 #[cfg(not(target_os = "macos"))]
 const PRIMARY_MOD: Key = Key::Control;
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn is_godot_rpc_action(id: &str) -> bool {
+    matches!(
+        id,
+        "godot.play"
+            | "godot.play_scene"
+            | "godot.stop"
+            | "godot.view_2d"
+            | "godot.view_3d"
+            | "godot.view_script"
+            | "godot.save_all"
+    )
+}
+
+fn glassdeck_dir() -> PathBuf {
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .unwrap_or_else(|_| ".".to_string());
+    let dir = PathBuf::from(home).join("GlassDeck");
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
+#[cfg(target_os = "macos")]
+fn get_active_app(_sys: &System) -> String {
+    Command::new("osascript")
+        .args([
+            "-e",
+            "tell application \"System Events\" to get name of first application process whose frontmost is true",
+        ])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
+#[cfg(target_os = "windows")]
+fn get_active_app(sys: &System) -> String {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId,
+    };
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.is_null() {
+        return String::new();
+    }
+    let mut pid: u32 = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+    if pid == 0 {
+        return String::new();
+    }
+    sys.process(Pid::from_u32(pid))
+        .map(|p| p.name().to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn get_active_app(_sys: &System) -> String {
+    String::new()
+}
 
 fn send_chord(enigo: &mut Enigo, mods: &[Key], key: Key) {
     for m in mods {
@@ -116,6 +212,11 @@ fn launch_target(target: &str) {
             "davinci" => { let _ = Command::new("open").args(["-a", "DaVinci Resolve"]).spawn(); }
             "vscode" => { let _ = Command::new("open").args(["-a", "Visual Studio Code"]).spawn(); }
             "terminal" => { let _ = Command::new("open").args(["-a", "Terminal"]).spawn(); }
+            "inbox" => {
+                let inbox = glassdeck_dir().join("Inbox");
+                let _ = fs::create_dir_all(&inbox);
+                let _ = Command::new("open").arg(inbox).spawn();
+            }
             "claude" => { let _ = Command::new("open").arg("https://claude.ai").spawn(); }
             "gemini" => { let _ = Command::new("open").arg("https://gemini.google.com").spawn(); }
             "youtube" => { let _ = Command::new("open").arg("https://youtube.com").spawn(); }
@@ -127,6 +228,12 @@ fn launch_target(target: &str) {
 
     #[cfg(target_os = "windows")]
     {
+        if target == "inbox" {
+            let inbox = glassdeck_dir().join("Inbox");
+            let _ = fs::create_dir_all(&inbox);
+            let _ = Command::new("explorer").arg(inbox).spawn();
+            return;
+        }
         let cmd = match target {
             "godot" => "godot",
             "davinci" => "resolve",
@@ -144,7 +251,6 @@ fn launch_target(target: &str) {
 }
 
 fn execute_action(action_id: &str) {
-    // Native OS power / utility actions first
     match action_id {
         "sys.lock" => {
             #[cfg(target_os = "macos")]
@@ -193,7 +299,6 @@ fn execute_action(action_id: &str) {
     };
 
     match action_id {
-        // Core Media & Edit
         "media.play_pause" => { let _ = enigo.key(Key::MediaPlayPause, Click); }
         "media.next" => { let _ = enigo.key(Key::MediaNextTrack, Click); }
         "media.prev" => { let _ = enigo.key(Key::MediaPrevTrack, Click); }
@@ -206,7 +311,7 @@ fn execute_action(action_id: &str) {
         "sys.undo" => send_chord(&mut enigo, &[PRIMARY_MOD], Key::Unicode('z')),
         "sys.redo" => send_chord(&mut enigo, &[PRIMARY_MOD, Key::Shift], Key::Unicode('z')),
 
-        // Godot 4 — Native macOS vs Windows bindings!
+        // Godot 4 fallback keystrokes (used only when GlassDeck Bridge plugin is not connected)
         "godot.play" => {
             #[cfg(target_os = "macos")]
             send_chord(&mut enigo, &[Key::Meta], Key::Unicode('b'));
@@ -289,13 +394,7 @@ fn kill_pid(pid: u32) -> bool {
 }
 
 fn save_vault_note(tag: &str, text: &str) -> bool {
-    let home = std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .unwrap_or_else(|_| ".".to_string());
-    let dir = PathBuf::from(home).join("GlassDeck");
-    let _ = fs::create_dir_all(&dir);
-    let file_path = dir.join("notes.md");
-
+    let file_path = glassdeck_dir().join("notes.md");
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -337,9 +436,45 @@ fn pack_ai_prompt(preset: &str, open_url: Option<String>) -> String {
 }
 
 async fn webhook_action(Path(id): Path<String>) -> StatusCode {
-    println!("[webhook] Executing action: {id}");
     let _ = tokio::task::spawn_blocking(move || execute_action(&id)).await;
     StatusCode::OK
+}
+
+async fn upload_file(
+    State(state): State<Arc<AppState>>,
+    mut multipart: Multipart,
+) -> Result<String, StatusCode> {
+    let inbox = glassdeck_dir().join("Inbox");
+    fs::create_dir_all(&inbox).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let mut saved_names = Vec::new();
+
+    while let Ok(Some(field)) = multipart.next_field().await {
+        let raw_name = field.file_name().unwrap_or("clip.bin").to_string();
+        let safe_name = StdPath::new(&raw_name)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("clip.bin")
+            .to_string();
+
+        let data = field.bytes().await.map_err(|_| StatusCode::BAD_REQUEST)?;
+        let dest = inbox.join(&safe_name);
+        fs::write(&dest, &data).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        saved_names.push(safe_name);
+    }
+
+    if saved_names.is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+
+    let summary = format!("Saved {} file(s) to GlassDeck/Inbox", saved_names.len());
+    if let Ok(json) = serde_json::to_string(&ToastEvent {
+        event_type: "toast",
+        message: summary.clone(),
+    }) {
+        let _ = state.tx.send(json);
+    }
+
+    Ok(summary)
 }
 
 async fn ws_handler(
@@ -352,6 +487,8 @@ async fn ws_handler(
 async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
     let (mut sender, mut receiver) = socket.split();
     let mut rx = state.tx.subscribe();
+    let broadcast_tx = state.tx.clone();
+    let last_godot_ms = state.last_godot_ms.clone();
     let (direct_tx, mut direct_rx) = tokio::sync::mpsc::channel::<String>(32);
 
     let mut send_task = tokio::spawn(async move {
@@ -376,7 +513,18 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
             if let Message::Text(text) = msg {
                 match serde_json::from_str::<ClientCommand>(text.as_str()) {
                     Ok(ClientCommand::Action { id }) => {
-                        let _ = tokio::task::spawn_blocking(move || execute_action(&id)).await;
+                        let bridge_alive =
+                            now_ms().saturating_sub(last_godot_ms.load(Ordering::Relaxed)) < 4000;
+                        if is_godot_rpc_action(&id) && bridge_alive {
+                            if let Ok(json) = serde_json::to_string(&GodotCmdEvent {
+                                event_type: "godot_cmd",
+                                id,
+                            }) {
+                                let _ = broadcast_tx.send(json);
+                            }
+                        } else {
+                            let _ = tokio::task::spawn_blocking(move || execute_action(&id)).await;
+                        }
                     }
                     Ok(ClientCommand::Launch { target }) => {
                         let _ = tokio::task::spawn_blocking(move || launch_target(&target)).await;
@@ -385,15 +533,12 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                         let killed = tokio::task::spawn_blocking(move || kill_pid(pid))
                             .await
                             .unwrap_or(false);
-                        let msg = if killed {
+                        let message = if killed {
                             format!("Terminated PID {pid}")
                         } else {
                             format!("Could not kill PID {pid}")
                         };
-                        if let Ok(json) = serde_json::to_string(&ToastEvent {
-                            event_type: "toast",
-                            message: msg,
-                        }) {
+                        if let Ok(json) = serde_json::to_string(&ToastEvent { event_type: "toast", message }) {
                             let _ = direct_tx.send(json).await;
                         }
                     }
@@ -403,10 +548,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                         })
                         .await
                         .unwrap_or_default();
-                        if let Ok(json) = serde_json::to_string(&ClipboardEvent {
-                            event_type: "clipboard",
-                            text,
-                        }) {
+                        if let Ok(json) = serde_json::to_string(&ClipboardEvent { event_type: "clipboard", text }) {
                             let _ = direct_tx.send(json).await;
                         }
                     }
@@ -454,11 +596,20 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                         } else {
                             "Failed to write note".into()
                         };
-                        if let Ok(json) = serde_json::to_string(&ToastEvent {
-                            event_type: "toast",
-                            message,
-                        }) {
+                        if let Ok(json) = serde_json::to_string(&ToastEvent { event_type: "toast", message }) {
                             let _ = direct_tx.send(json).await;
+                        }
+                    }
+                    Ok(ClientCommand::GodotStats { scene, fps, nodes, playing }) => {
+                        last_godot_ms.store(now_ms(), Ordering::Relaxed);
+                        if let Ok(json) = serde_json::to_string(&GodotStatsEvent {
+                            event_type: "godot_stats",
+                            scene,
+                            fps,
+                            nodes,
+                            playing,
+                        }) {
+                            let _ = broadcast_tx.send(json);
                         }
                     }
                     Err(_) => {}
@@ -475,7 +626,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
 
 #[tokio::main]
 async fn main() {
-    let (tx, _) = broadcast::channel::<String>(32);
+    let (tx, _) = broadcast::channel::<String>(64);
     let telemetry_tx = tx.clone();
 
     tokio::spawn(async move {
@@ -484,12 +635,10 @@ async fn main() {
         let mut networks = Networks::new_with_refreshed_list().ok();
 
         let raw_host = System::host_name().unwrap_or_else(|_| "Workstation".to_string());
-        let host = raw_host
-            .strip_suffix(".local")
-            .unwrap_or(&raw_host)
-            .to_string();
+        let host = raw_host.strip_suffix(".local").unwrap_or(&raw_host).to_string();
         let os = std::env::consts::OS;
         let mut tick: u64 = 0;
+        let mut active_app = String::new();
 
         loop {
             sys.refresh_cpu_usage();
@@ -530,6 +679,7 @@ async fn main() {
 
             if tick % 2 == 0 {
                 sys.refresh_processes(ProcessesToUpdate::All, true);
+                active_app = get_active_app(&sys);
             }
 
             let mut procs: Vec<ProcessInfo> = sys
@@ -555,6 +705,7 @@ async fn main() {
                 event_type: "telemetry",
                 host: host.clone(),
                 os,
+                active_app: active_app.clone(),
                 cpu_pct: (sys.global_cpu_usage() * 10.0).round() / 10.0,
                 ram_used_gb: ((sys.used_memory() as f64 / 1_073_741_824.0) * 10.0).round() as f32 / 10.0,
                 ram_total_gb: ((sys.total_memory() as f64 / 1_073_741_824.0) * 10.0).round() as f32 / 10.0,
@@ -574,10 +725,15 @@ async fn main() {
         }
     });
 
-    let state = Arc::new(AppState { tx });
+    let state = Arc::new(AppState {
+        tx,
+        last_godot_ms: Arc::new(AtomicU64::new(0)),
+    });
     let app = Router::new()
         .route("/ws", get(ws_handler))
         .route("/api/action/{id}", post(webhook_action))
+        .route("/api/upload", post(upload_file))
+        .layer(DefaultBodyLimit::max(512 * 1024 * 1024))
         .layer(CorsLayer::permissive())
         .with_state(state);
 
@@ -587,9 +743,9 @@ async fn main() {
         .unwrap_or_else(|_| "127.0.0.1".to_string());
 
     println!("================================================");
-    println!(" GlassDeck Agent v0.2 LIVE ({})", std::env::consts::OS);
+    println!(" GlassDeck Agent v0.3.1 LIVE ({})", std::env::consts::OS);
     println!(" WebSocket : ws://{lan_ip}:8765/ws");
-    println!(" Webhook   : POST http://{lan_ip}:8765/api/action/{{id}}");
+    println!(" Upload    : POST http://{lan_ip}:8765/api/upload");
     println!("================================================");
 
     let listener = tokio::net::TcpListener::bind(addr)

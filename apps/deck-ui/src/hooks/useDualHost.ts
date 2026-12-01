@@ -13,6 +13,7 @@ export interface ProcessInfo {
 export interface Telemetry {
   host: string;
   os: string;
+  active_app: string;
   cpu_pct: number;
   ram_used_gb: number;
   ram_total_gb: number;
@@ -24,7 +25,20 @@ export interface Telemetry {
   top_procs: ProcessInfo[];
 }
 
+export interface GodotStats {
+  scene: string;
+  fps: number;
+  nodes: number;
+  playing: boolean;
+  updatedAt: number;
+}
+
 const DEFAULT_MAC = `ws://${window.location.hostname}:8765/ws`;
+
+function wsToUploadUrl(wsUrl: string): string | null {
+  if (!wsUrl) return null;
+  return wsUrl.replace(/^ws(s?):\/\//, 'http$1://').replace(/\/ws\/?$/, '/api/upload');
+}
 
 export function useDualHost() {
   const [urls, setUrls] = useState<Record<HostKey, string>>(() => ({
@@ -34,11 +48,13 @@ export function useDualHost() {
 
   const [status, setStatus] = useState<Record<HostKey, boolean>>({ mac: false, win: false });
   const [telemetry, setTelemetry] = useState<Record<HostKey, Telemetry | null>>({ mac: null, win: null });
+  const [godotStats, setGodotStats] = useState<Record<HostKey, GodotStats | null>>({ mac: null, win: null });
   const [cpuHistory, setCpuHistory] = useState<Record<HostKey, number[]>>({
     mac: Array(24).fill(0),
     win: Array(24).fill(0),
   });
   const [clipboardText, setClipboardText] = useState<string>('');
+  const [uploading, setUploading] = useState<boolean>(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const socketsRef = useRef<Record<HostKey, WebSocket | null>>({ mac: null, win: null });
@@ -47,7 +63,7 @@ export function useDualHost() {
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     if (toastTimer.current) clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToast(null), 2400);
+    toastTimer.current = window.setTimeout(() => setToast(null), 2600);
   }, []);
 
   const updateUrl = useCallback((key: HostKey, url: string) => {
@@ -56,7 +72,7 @@ export function useDualHost() {
     setUrls((prev) => ({ ...prev, [key]: clean }));
   }, []);
 
-  // Screen Wake Lock (keeps iPhone/Android awake on desk stand when supported)
+  // Screen Wake Lock
   useEffect(() => {
     let lock: WakeLockSentinel | null = null;
     const acquire = async () => {
@@ -65,7 +81,7 @@ export function useDualHost() {
           lock = await navigator.wakeLock.request('screen');
         }
       } catch {
-        // Requires HTTPS or user gesture on some browsers
+        // Requires HTTPS or gesture on some browsers
       }
     };
     acquire();
@@ -74,6 +90,25 @@ export function useDualHost() {
       document.removeEventListener('visibilitychange', acquire);
       lock?.release().catch(() => {});
     };
+  }, []);
+
+  // Expire Godot HUD if editor closes
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const cutoff = Date.now() - 4000;
+      setGodotStats((prev) => {
+        const next = { ...prev };
+        let changed = false;
+        (['mac', 'win'] as HostKey[]).forEach((k) => {
+          if (next[k] && next[k]!.updatedAt < cutoff) {
+            next[k] = null;
+            changed = true;
+          }
+        });
+        return changed ? next : prev;
+      });
+    }, 2000);
+    return () => clearInterval(id);
   }, []);
 
   useEffect(() => {
@@ -99,6 +134,17 @@ export function useDualHost() {
               setCpuHistory((h) => ({
                 ...h,
                 [key]: [...h[key].slice(1), data.cpu_pct],
+              }));
+            } else if (data.type === 'godot_stats') {
+              setGodotStats((g) => ({
+                ...g,
+                [key]: {
+                  scene: data.scene,
+                  fps: data.fps,
+                  nodes: data.nodes,
+                  playing: data.playing,
+                  updatedAt: Date.now(),
+                },
               }));
             } else if (data.type === 'clipboard') {
               setClipboardText(data.text || '');
@@ -147,16 +193,46 @@ export function useDualHost() {
     });
   }, []);
 
+  const uploadFiles = useCallback(
+    async (host: HostKey, files: FileList | null) => {
+      if (!files || files.length === 0) return;
+      const endpoint = wsToUploadUrl(urls[host]);
+      if (!endpoint) {
+        showToast(`No ${host.toUpperCase()} agent URL set`);
+        return;
+      }
+      setUploading(true);
+      try {
+        const form = new FormData();
+        Array.from(files).forEach((f) => form.append('file', f, f.name));
+        const res = await fetch(endpoint, { method: 'POST', body: form });
+        if (res.ok) {
+          showToast(`Dropped ${files.length} clip(s) -> ${host.toUpperCase()} Inbox`);
+        } else {
+          showToast('Upload failed');
+        }
+      } catch {
+        showToast(`Could not reach ${host.toUpperCase()} agent`);
+      } finally {
+        setUploading(false);
+      }
+    },
+    [urls, showToast]
+  );
+
   return {
     urls,
     updateUrl,
     status,
     telemetry,
+    godotStats,
     cpuHistory,
     clipboardText,
     setClipboardText,
+    uploading,
     toast,
     showToast,
+    uploadFiles,
     trigger: (target: TargetMode, id: string) => sendPayload(target, { type: 'action', id }),
     launch: (target: TargetMode, app: string) => sendPayload(target, { type: 'launch', target: app }),
     killProcess: (host: HostKey, pid: number) => sendPayload(host, { type: 'kill_process', pid }),

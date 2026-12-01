@@ -3,7 +3,6 @@ import { motion } from 'motion/react';
 import { Play, Pause, RotateCcw, Moon } from 'lucide-react';
 import type { Telemetry } from '../hooks/useDualHost';
 
-// Precision mechanical tick synthesizer
 let audioCtx: AudioContext | null = null;
 export function playTick(freq = 1100, vol = 0.045) {
   try {
@@ -24,22 +23,14 @@ export function playTick(freq = 1100, vol = 0.045) {
   }
 }
 
-export type LedColor = 'none' | 'signal' | 'green' | 'red' | 'amber';
-
-const LED_STYLE: Record<LedColor, string> = {
-  none: '',
-  signal: 'bg-[#FF5A1F] shadow-[0_0_8px_rgba(255,90,31,0.85)]',
-  green: 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]',
-  red: 'bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.8)]',
-  amber: 'bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.8)]',
-};
+export type LedColor = 'none' | 'bright' | 'dim';
 
 interface KeyTileProps {
   label: string;
   hotkey?: string;
   icon: ReactNode;
   led?: LedColor;
-  highlight?: boolean;
+  inverted?: boolean;
   span?: string;
   onPress: () => void;
 }
@@ -49,7 +40,7 @@ export function KeyTile({
   hotkey,
   icon,
   led = 'none',
-  highlight = false,
+  inverted = false,
   span = '',
   onPress,
 }: KeyTileProps) {
@@ -58,33 +49,49 @@ export function KeyTile({
       whileTap={{ scale: 0.96, y: 1 }}
       transition={{ type: 'spring', stiffness: 650, damping: 32 }}
       onClick={() => {
-        playTick(highlight ? 1320 : 980);
+        playTick(inverted ? 1320 : 980);
         onPress();
       }}
-      className={`surface-key relative rounded-2xl px-3 py-2.5 flex flex-col landscape:flex-row landscape:items-center justify-between landscape:justify-start landscape:gap-3 text-left cursor-pointer overflow-hidden min-h-[64px] landscape:min-h-0 ${
-        highlight ? 'border-[#FF5A1F]/45 bg-[#FF5A1F]/[0.11]!' : ''
+      className={`relative rounded-2xl px-3 py-2.5 flex flex-col landscape:flex-row landscape:items-center justify-between landscape:justify-start landscape:gap-3 text-left cursor-pointer overflow-hidden min-h-[64px] landscape:min-h-0 ${
+        inverted ? 'surface-key-white' : 'surface-key'
       } ${span}`}
     >
       {led !== 'none' && (
-        <span className={`absolute top-2.5 right-2.5 h-1.5 w-1.5 rounded-full ${LED_STYLE[led]}`} />
+        <span
+          className={`absolute top-2.5 right-2.5 h-1.5 w-1.5 rounded-full ${
+            led === 'bright'
+              ? inverted
+                ? 'bg-black'
+                : 'bg-white shadow-[0_0_8px_rgba(255,255,255,0.9)]'
+              : 'bg-zinc-500'
+          }`}
+        />
       )}
 
       <div
         className={`shrink-0 flex items-center justify-center w-8 h-8 landscape:w-7 landscape:h-7 rounded-xl border ${
-          highlight
-            ? 'bg-[#FF5A1F]/20 border-[#FF5A1F]/40 text-[#FF7A45]'
-            : 'bg-white/[0.05] border-white/[0.08] text-zinc-200'
+          inverted
+            ? 'bg-black/10 border-black/15 text-black'
+            : 'bg-white/[0.05] border-white/[0.09] text-zinc-100'
         }`}
       >
         {icon}
       </div>
 
       <div className="min-w-0 flex-1 mt-auto landscape:mt-0">
-        <div className="text-[12.5px] landscape:text-[12px] font-medium tracking-[-0.01em] text-zinc-100 truncate leading-snug">
+        <div
+          className={`text-[12.5px] landscape:text-[12px] font-semibold tracking-[-0.01em] truncate leading-snug ${
+            inverted ? 'text-black' : 'text-zinc-100'
+          }`}
+        >
           {label}
         </div>
         {hotkey && (
-          <div className="font-mono text-[9.5px] text-zinc-500 uppercase tracking-wider truncate mt-0.5">
+          <div
+            className={`font-mono text-[9.5px] uppercase tracking-wider truncate mt-0.5 ${
+              inverted ? 'text-black/55' : 'text-zinc-500'
+            }`}
+          >
             {hotkey}
           </div>
         )}
@@ -93,7 +100,7 @@ export function KeyTile({
   );
 }
 
-/** PhoneBox-style hold-to-confirm safety key (1.1s press required) */
+/** Hold-to-confirm safety key (1.1s press required) */
 export function HoldKeyTile({
   label,
   icon,
@@ -137,20 +144,18 @@ export function HoldKeyTile({
       onPointerCancel={stop}
       className="surface-key relative rounded-2xl px-3 py-2.5 flex flex-col landscape:flex-row landscape:items-center justify-between landscape:justify-start landscape:gap-3 text-left cursor-pointer overflow-hidden min-h-[64px] landscape:min-h-0 select-none"
     >
-      {/* Animated fill progress bar */}
       <div
-        className="pointer-events-none absolute inset-y-0 left-0 bg-rose-500/25 transition-none"
+        className="pointer-events-none absolute inset-y-0 left-0 bg-white/25 transition-none"
         style={{ width: `${progress * 100}%` }}
       />
-      <span className="absolute top-2.5 right-2.5 h-1.5 w-1.5 rounded-full bg-rose-500/80" />
-      <div className="relative z-10 shrink-0 w-8 h-8 landscape:w-7 landscape:h-7 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-400 flex items-center justify-center">
+      <div className="relative z-10 shrink-0 w-8 h-8 landscape:w-7 landscape:h-7 rounded-xl bg-white/[0.06] border border-white/15 text-zinc-200 flex items-center justify-center">
         {icon}
       </div>
       <div className="relative z-10 min-w-0 flex-1 mt-auto landscape:mt-0">
-        <div className="text-[12.5px] landscape:text-[12px] font-medium text-zinc-100 truncate">
+        <div className="text-[12.5px] landscape:text-[12px] font-semibold text-zinc-100 truncate">
           {label}
         </div>
-        <div className="font-mono text-[9.5px] text-rose-400/80 uppercase tracking-wider mt-0.5">
+        <div className="font-mono text-[9.5px] text-zinc-400 uppercase tracking-wider mt-0.5">
           {progress > 0 ? 'Hold...' : 'Hold 1.1s'}
         </div>
       </div>
@@ -158,7 +163,7 @@ export function HoldKeyTile({
   );
 }
 
-/** Machined Touch Jog-Wheel for DaVinci Resolve frame scrubbing */
+/** Machined Monochrome Touch Jog-Wheel for DaVinci Resolve */
 export function TouchJogWheel({
   onStep,
 }: {
@@ -208,18 +213,17 @@ export function TouchJogWheel({
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
-      className="surface-well relative rounded-2xl px-4 py-2.5 flex flex-col justify-between overflow-hidden cursor-ew-resize touch-none select-none col-span-2 sm:col-span-2"
+      className="surface-well relative rounded-2xl px-4 py-2.5 flex flex-col justify-between overflow-hidden cursor-ew-resize touch-none select-none col-span-2"
     >
       <div className="flex items-center justify-between">
         <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-zinc-400">
           Jog Shuttle · Frame Scrub
         </span>
-        <span className="font-mono text-[11px] font-semibold tabular text-[#FF5A1F]">
+        <span className="font-mono text-[11px] font-semibold tabular text-white">
           {delta === 0 ? 'DRAG ◀ ▶' : delta > 0 ? `+${delta}f` : `${delta}f`}
         </span>
       </div>
 
-      {/* Knurled precision ruler ticks */}
       <div className="relative h-7 mt-1.5 overflow-hidden flex items-center">
         <div
           className="flex items-end gap-[11px] will-change-transform"
@@ -229,20 +233,19 @@ export function TouchJogWheel({
             <div
               key={i}
               className={`w-[1.5px] rounded-full ${
-                i % 5 === 0 ? 'h-5 bg-zinc-300/60' : 'h-3 bg-zinc-600/60'
+                i % 5 === 0 ? 'h-5 bg-white/70' : 'h-3 bg-zinc-600/70'
               }`}
             />
           ))}
         </div>
-        {/* Center signal reticle */}
-        <div className="pointer-events-none absolute left-1/2 top-0 bottom-0 w-[2px] -translate-x-1/2 bg-[#FF5A1F] shadow-[0_0_10px_#FF5A1F]" />
+        <div className="pointer-events-none absolute left-1/2 top-0 bottom-0 w-[2px] -translate-x-1/2 bg-white shadow-[0_0_12px_rgba(255,255,255,0.9)]" />
       </div>
     </div>
   );
 }
 
 /** Crisp SVG live sparkline */
-export function Sparkline({ data, accent = '#F4F4F6' }: { data: number[]; accent?: string }) {
+export function Sparkline({ data, accent = '#FFFFFF' }: { data: number[]; accent?: string }) {
   const max = Math.max(100, ...data);
   const w = 140;
   const h = 32;
@@ -268,7 +271,7 @@ export function Sparkline({ data, accent = '#F4F4F6' }: { data: number[]; accent
   );
 }
 
-/** Studio Pomodoro Timer Widget */
+/** Monochrome Studio Pomodoro Timer */
 export function PomodoroWidget() {
   const [duration, setDuration] = useState(25 * 60);
   const [remaining, setRemaining] = useState(25 * 60);
@@ -313,7 +316,7 @@ export function PomodoroWidget() {
               onClick={() => setPreset(m)}
               className={`px-2 py-0.5 rounded-md font-mono text-[10px] cursor-pointer ${
                 duration === m * 60
-                  ? 'bg-[#FF5A1F] text-white'
+                  ? 'bg-white text-black font-semibold'
                   : 'bg-white/[0.06] text-zinc-400 hover:text-zinc-200'
               }`}
             >
@@ -324,7 +327,7 @@ export function PomodoroWidget() {
       </div>
 
       <div className="flex items-center justify-between gap-3">
-        <div className="font-mono text-3xl font-semibold tracking-tight tabular text-zinc-100">
+        <div className="font-mono text-3xl font-semibold tracking-tight tabular text-white">
           {mins}:{secs}
         </div>
         <div className="flex items-center gap-1.5">
@@ -335,8 +338,8 @@ export function PomodoroWidget() {
             }}
             className={`p-2.5 rounded-xl cursor-pointer border ${
               running
-                ? 'bg-[#FF5A1F]/20 border-[#FF5A1F]/40 text-[#FF7A45]'
-                : 'bg-white/[0.08] border-white/10 text-white'
+                ? 'bg-white text-black border-white'
+                : 'bg-white/[0.08] border-white/15 text-white'
             }`}
           >
             {running ? <Pause className="w-4 h-4"/> : <Play className="w-4 h-4"/>}
@@ -354,9 +357,9 @@ export function PomodoroWidget() {
         </div>
       </div>
 
-      <div className="h-1 rounded-full bg-white/[0.07] overflow-hidden">
+      <div className="h-1 rounded-full bg-white/[0.08] overflow-hidden">
         <div
-          className="h-full bg-[#FF5A1F] transition-all duration-700"
+          className="h-full bg-white transition-all duration-700"
           style={{ width: `${pct * 100}%` }}
         />
       </div>
@@ -396,19 +399,19 @@ export function AlwaysOnDisplay({
         <span>{dateStr}</span>
       </div>
 
-      <div className="font-mono text-7xl sm:text-8xl font-light tracking-tighter tabular text-zinc-200/85">
+      <div className="font-mono text-7xl sm:text-8xl font-light tracking-tighter tabular text-white/90">
         {timeStr}
       </div>
 
       <div className="flex items-center gap-6 mt-2 font-mono text-xs tabular text-zinc-500">
         {mac && (
           <span>
-            MAC <strong className="text-zinc-300">{mac.cpu_pct.toFixed(0)}%</strong> · {mac.ram_used_gb}G
+            MAC <strong className="text-zinc-200">{mac.cpu_pct.toFixed(0)}%</strong> · {mac.ram_used_gb}G
           </span>
         )}
         {win && (
           <span>
-            WIN <strong className="text-zinc-300">{win.cpu_pct.toFixed(0)}%</strong> · {win.ram_used_gb}G
+            WIN <strong className="text-zinc-200">{win.cpu_pct.toFixed(0)}%</strong> · {win.ram_used_gb}G
           </span>
         )}
       </div>

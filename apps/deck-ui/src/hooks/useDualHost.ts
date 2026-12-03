@@ -15,6 +15,9 @@ export interface Telemetry {
   os: string;
   active_app: string;
   game_mode?: boolean;
+  audio_volume?: number | null;
+  audio_muted?: boolean | null;
+  running_apps?: string[];
   cpu_pct: number;
   ram_used_gb: number;
   ram_total_gb: number;
@@ -203,7 +206,7 @@ export function useDualHost() {
           return changed ? next : prev;
         });
       } catch {
-        // Running via Vite dev server or offline; keep saved URLs
+        // Offline or Vite dev server
       }
     };
     bootstrap();
@@ -269,23 +272,49 @@ export function useDualHost() {
           try {
             const data = JSON.parse(event.data);
             if (data.type === 'telemetry') {
-              const safeTelemetry: Telemetry = {
-                ...data,
-                cpu_pct: Number.isFinite(data.cpu_pct) ? data.cpu_pct : 0,
-                ram_used_gb: Number.isFinite(data.ram_used_gb) ? data.ram_used_gb : 0,
-                ram_total_gb: Number.isFinite(data.ram_total_gb) ? data.ram_total_gb : 0,
-                disk_used_gb: Number.isFinite(data.disk_used_gb) ? data.disk_used_gb : 0,
-                disk_total_gb: Number.isFinite(data.disk_total_gb) ? data.disk_total_gb : 0,
-                net_rx_kbps: Number.isFinite(data.net_rx_kbps) ? data.net_rx_kbps : 0,
-                net_tx_kbps: Number.isFinite(data.net_tx_kbps) ? data.net_tx_kbps : 0,
-                uptime_secs: Number.isFinite(data.uptime_secs) ? data.uptime_secs : 0,
-                top_procs: Array.isArray(data.top_procs) ? data.top_procs : [],
-              };
-              setTelemetry((t) => ({ ...t, [key]: safeTelemetry }));
+              const safeCpu = Number.isFinite(data.cpu_pct) ? data.cpu_pct : 0;
+              setTelemetry((t) => {
+                const prev = t[key];
+                const safeTelemetry: Telemetry = {
+                  ...data,
+                  audio_volume:
+                    typeof data.audio_volume === 'number'
+                      ? data.audio_volume
+                      : (prev?.audio_volume ?? null),
+                  audio_muted:
+                    typeof data.audio_muted === 'boolean'
+                      ? data.audio_muted
+                      : (prev?.audio_muted ?? null),
+                  running_apps: Array.isArray(data.running_apps) ? data.running_apps : [],
+                  cpu_pct: safeCpu,
+                  ram_used_gb: Number.isFinite(data.ram_used_gb) ? data.ram_used_gb : 0,
+                  ram_total_gb: Number.isFinite(data.ram_total_gb) ? data.ram_total_gb : 0,
+                  disk_used_gb: Number.isFinite(data.disk_used_gb) ? data.disk_used_gb : 0,
+                  disk_total_gb: Number.isFinite(data.disk_total_gb) ? data.disk_total_gb : 0,
+                  net_rx_kbps: Number.isFinite(data.net_rx_kbps) ? data.net_rx_kbps : 0,
+                  net_tx_kbps: Number.isFinite(data.net_tx_kbps) ? data.net_tx_kbps : 0,
+                  uptime_secs: Number.isFinite(data.uptime_secs) ? data.uptime_secs : 0,
+                  top_procs: Array.isArray(data.top_procs) ? data.top_procs : [],
+                };
+                return { ...t, [key]: safeTelemetry };
+              });
               setCpuHistory((h) => ({
                 ...h,
-                [key]: [...h[key].slice(1), safeTelemetry.cpu_pct],
+                [key]: [...h[key].slice(1), safeCpu],
               }));
+            } else if (data.type === 'audio_state') {
+              setTelemetry((t) => {
+                const prev = t[key];
+                if (!prev) return t;
+                return {
+                  ...t,
+                  [key]: {
+                    ...prev,
+                    audio_volume: typeof data.volume === 'number' ? data.volume : prev.audio_volume,
+                    audio_muted: typeof data.muted === 'boolean' ? data.muted : prev.audio_muted,
+                  },
+                };
+              });
             } else if (data.type === 'media') {
               setMedia((m) => ({ ...m, [key]: data }));
             } else if (data.type === 'discord_state') {

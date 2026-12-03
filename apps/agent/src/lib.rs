@@ -22,7 +22,7 @@ use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, OpenOptions},
     io::Write,
     net::SocketAddr,
@@ -79,6 +79,9 @@ pub struct TelemetryEvent {
     pub os: &'static str,
     pub active_app: String,
     pub game_mode: bool,
+    pub audio_volume: Option<u8>,
+    pub audio_muted: Option<bool>,
+    pub running_apps: Vec<String>,
     pub cpu_pct: f32,
     pub ram_used_gb: f32,
     pub ram_total_gb: f32,
@@ -88,6 +91,15 @@ pub struct TelemetryEvent {
     pub net_tx_kbps: f32,
     pub uptime_secs: u64,
     pub top_procs: Vec<ProcessInfo>,
+}
+
+#[allow(dead_code)]
+#[derive(Serialize, Clone)]
+struct AudioStateEvent {
+    #[serde(rename = "type")]
+    event_type: &'static str,
+    volume: Option<u8>,
+    muted: Option<bool>,
 }
 
 #[derive(Serialize, Clone, PartialEq)]
@@ -178,6 +190,14 @@ struct ToastEvent {
     message: String,
 }
 
+#[allow(dead_code)]
+enum ActionFeedback {
+    None,
+    Discord(DiscordStateEvent),
+    Audio(AudioStateEvent),
+    Media(MediaEvent),
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "type")]
 enum ClientCommand {
@@ -220,6 +240,9 @@ struct AppState {
     latest_media_json: Arc<RwLock<Option<String>>>,
     latest_discord: Arc<RwLock<Option<DiscordStateEvent>>>,
     latest_discord_json: Arc<RwLock<Option<String>>>,
+    latest_audio: Arc<RwLock<(Option<u8>, Option<bool>)>>,
+    audio_epoch: Arc<AtomicU64>,
+    audio_in_flight: Arc<AtomicUsize>,
     connected_decks: Arc<AtomicUsize>,
     game_mode: Arc<AtomicBool>,
     peers: Arc<RwLock<HashMap<String, DiscoveredPeer>>>,
@@ -439,6 +462,7 @@ fn is_authorized(
     !cfg.token.is_empty() && provided == cfg.token
 }
 
+#[allow(dead_code)]
 fn idle_discord() -> DiscordStateEvent {
     DiscordStateEvent {
         event_type: "discord_state",
@@ -450,6 +474,7 @@ fn idle_discord() -> DiscordStateEvent {
     }
 }
 
+#[allow(dead_code)]
 fn fetch_discord_state() -> DiscordStateEvent {
     #[cfg(target_os = "macos")]
     {
@@ -469,6 +494,7 @@ fn fetch_discord_state() -> DiscordStateEvent {
     }
 }
 
+#[allow(dead_code)]
 fn publish_discord_state(state: &AppState, event: DiscordStateEvent) {
     let changed = state
         .latest_discord
@@ -489,6 +515,186 @@ fn publish_discord_state(state: &AppState, event: DiscordStateEvent) {
         }
         let _ = state.tx.send(json);
     }
+}
+
+fn publish_media_state(state: &AppState, event: MediaEvent) {
+    let changed = state
+        .latest_media
+        .read()
+        .ok()
+        .and_then(|g| g.clone())
+        .as_ref()
+        != Some(&event);
+    if !changed {
+        return;
+    }
+    if let Ok(mut guard) = state.latest_media.write() {
+        *guard = Some(event.clone());
+    }
+    if let Ok(json) = serde_json::to_string(&event) {
+        if let Ok(mut guard) = state.latest_media_json.write() {
+            *guard = Some(json.clone());
+        }
+        let _ = state.tx.send(json);
+    }
+}
+
+fn publish_feedback(state: &AppState, feedback: ActionFeedback) {
+    match feedback {
+        ActionFeedback::None => {}
+        ActionFeedback::Discord(ev) => publish_discord_state(state, ev),
+        ActionFeedback::Media(ev) => publish_media_state(state, ev),
+        ActionFeedback::Audio(ev) => {
+            if let Ok(mut guard) = state.latest_audio.write() {
+                *guard = (ev.volume, ev.muted);
+            }
+            if let Ok(mut guard) = state.latest_telemetry.write() {
+                if let Some(ref mut t) = *guard {
+                    t.audio_volume = ev.volume;
+                    t.audio_muted = ev.muted;
+                }
+            }
+            if let Ok(json) = serde_json::to_string(&ev) {
+                let _ = state.tx.send(json);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn fetch_audio_state() -> (Option<u8>, Option<bool>) {
+    let script = r#"
+set v to get volume settings
+set volStr to ""
+try
+    set volStr to (output volume of v as integer) as string
+end try
+return volStr & "," & (output muted of v as string)
+"#;
+    let Ok(out) = Command::new("osascript").args(["-e", script]).output() else {
+        return (None, None);
+    };
+    if !out.status.success() {
+        return (None, None);
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut parts = text.trim().split(',');
+    let vol = parts.next().and_then(|s| s.trim().parse::<u8>().ok());
+    let muted = parts.next().map(|s| s.trim().eq_ignore_ascii_case("true"));
+    (vol, muted)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn fetch_audio_state() -> (Option<u8>, Option<bool>) {
+    (None, None)
+}
+
+#[cfg(target_os = "macos")]
+fn execute_macos_audio_direct(action_id: &str) -> AudioStateEvent {
+    static AUDIO_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _lock = AUDIO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    let script = match action_id {
+        "media.mute" => r#"
+set v to get volume settings
+set volume output muted (not (output muted of v))
+"#,
+        "media.vol_up" => r#"
+set v to get volume settings
+set cur to 50
+try
+    set cur to output volume of v as integer
+end try
+set nxt to cur + 6
+if nxt > 100 then set nxt to 100
+set volume output volume nxt without output muted
+"#,
+        "media.vol_down" => r#"
+set v to get volume settings
+set cur to 50
+try
+    set cur to output volume of v as integer
+end try
+set nxt to cur - 6
+if nxt < 0 then set nxt to 0
+if nxt is 0 then
+    set volume output volume 0 with output muted
+else
+    set volume output volume nxt without output muted
+end if
+"#,
+        _ => "",
+    };
+
+    if !script.is_empty() {
+        let _ = Command::new("osascript").args(["-e", script]).output();
+    }
+
+    let (volume, muted) = fetch_audio_state();
+    AudioStateEvent {
+        event_type: "audio_state",
+        volume,
+        muted,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn run_macos_media_control(subcmd: &str) -> bool {
+    let bins = [
+        "media-control",
+        "/opt/homebrew/bin/media-control",
+        "/usr/local/bin/media-control",
+    ];
+    for bin in bins {
+        if let Ok(status) = Command::new(bin).arg(subcmd).status() {
+            if status.success() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn detect_running_apps(sys: &System) -> Vec<String> {
+    let mut found: HashSet<&'static str> = HashSet::new();
+    for p in sys.processes().values() {
+        let name = p.name().to_string_lossy().to_lowercase();
+        let exe = p
+            .exe()
+            .map(|path| path.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+
+        if name.contains("godot") || exe.contains("godot") {
+            found.insert("godot");
+        }
+        if name == "resolve" || name == "resolve.exe" || exe.contains("davinci resolve") {
+            found.insert("davinci");
+        }
+        if name == "code"
+            || name == "code.exe"
+            || exe.contains("visual studio code")
+            || exe.contains("microsoft vs code")
+        {
+            found.insert("vscode");
+        }
+        if name == "terminal"
+            || name == "windowsterminal.exe"
+            || name == "wt.exe"
+            || name == "iterm2"
+            || exe.contains("terminal.app")
+        {
+            found.insert("terminal");
+        }
+        if name == "discord" || name == "discord.exe" || exe.contains("discord.app") {
+            found.insert("discord");
+        }
+        if name.contains("valorant") {
+            found.insert("valorant");
+        }
+    }
+    let mut list: Vec<String> = found.into_iter().map(String::from).collect();
+    list.sort();
+    list
 }
 
 fn clean_media_app(raw: &str) -> String {
@@ -718,6 +924,20 @@ fn is_godot_rpc_action(id: &str) -> bool {
     )
 }
 
+fn is_audio_action(id: &str) -> bool {
+    matches!(id, "media.mute" | "media.vol_up" | "media.vol_down")
+}
+
+struct AudioActionGuard {
+    in_flight: Arc<AtomicUsize>,
+}
+
+impl Drop for AudioActionGuard {
+    fn drop(&mut self) {
+        self.in_flight.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn is_heavy_game(active_app: &str) -> bool {
     let lower = active_app.to_lowercase();
@@ -830,12 +1050,11 @@ fn send_discord_shortcut(enigo: &mut Enigo, action_id: &str) {
     }
 }
 
-fn execute_discord_action(action_id: &str) -> Option<DiscordStateEvent> {
+fn execute_discord_action(action_id: &str) -> ActionFeedback {
     #[cfg(target_os = "macos")]
     {
-        // Primary path: direct macOS Accessibility AXPress (background-safe, zero double-fires)
         if let Some(st) = discord_mac::perform_action(action_id) {
-            return Some(DiscordStateEvent {
+            return ActionFeedback::Discord(DiscordStateEvent {
                 event_type: "discord_state",
                 running: st.running,
                 in_voice: st.in_voice,
@@ -845,14 +1064,13 @@ fn execute_discord_action(action_id: &str) -> Option<DiscordStateEvent> {
             });
         }
         if action_id == "discord.disconnect" {
-            // Disconnect is only valid while in voice; never fire stray fallback chords
-            return Some(fetch_discord_state());
+            return ActionFeedback::Discord(fetch_discord_state());
         }
     }
 
     let Ok(mut enigo) = Enigo::new(&Settings::default()) else {
         eprintln!("[agent] Failed to init Enigo for Discord action");
-        return None;
+        return ActionFeedback::None;
     };
 
     #[cfg(target_os = "macos")]
@@ -867,7 +1085,7 @@ fn execute_discord_action(action_id: &str) -> Option<DiscordStateEvent> {
         if !already_focused {
             if !is_macos_app_running("Discord") {
                 launch_target("discord");
-                return None;
+                return ActionFeedback::None;
             }
             activate_macos_app("Discord");
             std::thread::sleep(Duration::from_millis(120));
@@ -879,13 +1097,13 @@ fn execute_discord_action(action_id: &str) -> Option<DiscordStateEvent> {
             std::thread::sleep(Duration::from_millis(45));
             activate_macos_app(&prev_app);
         }
-        return None;
+        return ActionFeedback::None;
     }
 
     #[cfg(not(target_os = "macos"))]
     {
         send_discord_shortcut(&mut enigo, action_id);
-        None
+        ActionFeedback::None
     }
 }
 
@@ -1005,9 +1223,36 @@ pub fn launch_target(target: &str) {
     }
 }
 
-fn execute_action(action_id: &str) -> Option<DiscordStateEvent> {
+fn execute_action(action_id: &str) -> ActionFeedback {
     if action_id.starts_with("discord.") {
         return execute_discord_action(action_id);
+    }
+
+    // macOS Deskflow-proof native Media & Audio routing (zero HID/CGEventTap injection)
+    #[cfg(target_os = "macos")]
+    match action_id {
+        "media.mute" | "media.vol_up" | "media.vol_down" => {
+            return ActionFeedback::Audio(execute_macos_audio_direct(action_id));
+        }
+        "media.play_pause" => {
+            if run_macos_media_control("toggle-play-pause") {
+                std::thread::sleep(Duration::from_millis(90));
+                return ActionFeedback::Media(fetch_now_playing());
+            }
+        }
+        "media.next" => {
+            if run_macos_media_control("next-track") {
+                std::thread::sleep(Duration::from_millis(140));
+                return ActionFeedback::Media(fetch_now_playing());
+            }
+        }
+        "media.prev" => {
+            if run_macos_media_control("previous-track") {
+                std::thread::sleep(Duration::from_millis(140));
+                return ActionFeedback::Media(fetch_now_playing());
+            }
+        }
+        _ => {}
     }
 
     match action_id {
@@ -1027,7 +1272,7 @@ fn execute_action(action_id: &str) -> Option<DiscordStateEvent> {
                     .arg("user32.dll,LockWorkStation")
                     .spawn();
             }
-            return None;
+            return ActionFeedback::None;
         }
         "sys.sleep" => {
             #[cfg(target_os = "macos")]
@@ -1040,7 +1285,7 @@ fn execute_action(action_id: &str) -> Option<DiscordStateEvent> {
                     .args(["powrprof.dll,SetSuspendState", "0,1,0"])
                     .spawn();
             }
-            return None;
+            return ActionFeedback::None;
         }
         "sys.screenshot" => {
             #[cfg(target_os = "macos")]
@@ -1053,14 +1298,14 @@ fn execute_action(action_id: &str) -> Option<DiscordStateEvent> {
                     let path = format!("{home}/Desktop/GlassDeck_{ts}.png");
                     let _ = Command::new("screencapture").args(["-x", &path]).spawn();
                 }
-                return None;
+                return ActionFeedback::None;
             }
             #[cfg(target_os = "windows")]
             {
                 if let Ok(mut enigo) = Enigo::new(&Settings::default()) {
                     send_chord(&mut enigo, &[Key::Meta, Key::Shift], Key::Unicode('s'));
                 }
-                return None;
+                return ActionFeedback::None;
             }
         }
         _ => {}
@@ -1068,7 +1313,7 @@ fn execute_action(action_id: &str) -> Option<DiscordStateEvent> {
 
     let Ok(mut enigo) = Enigo::new(&Settings::default()) else {
         eprintln!("[agent] Failed to init Enigo (check macOS Accessibility permissions)");
-        return None;
+        return ActionFeedback::None;
     };
 
     match action_id {
@@ -1155,7 +1400,7 @@ fn execute_action(action_id: &str) -> Option<DiscordStateEvent> {
         other => eprintln!("[agent] Unknown action ID: {other}"),
     }
 
-    None
+    ActionFeedback::None
 }
 
 fn kill_pid(pid: u32) -> bool {
@@ -1243,8 +1488,17 @@ async fn webhook_action(
     if !is_authorized(addr, query.token.as_deref(), header_tok, &state) {
         return StatusCode::UNAUTHORIZED;
     }
-    if let Ok(Some(discord_ev)) = tokio::task::spawn_blocking(move || execute_action(&id)).await {
-        publish_discord_state(&state, discord_ev);
+    let _audio_guard = if is_audio_action(&id) {
+        state.audio_epoch.fetch_add(1, Ordering::SeqCst);
+        state.audio_in_flight.fetch_add(1, Ordering::SeqCst);
+        Some(AudioActionGuard {
+            in_flight: state.audio_in_flight.clone(),
+        })
+    } else {
+        None
+    };
+    if let Ok(feedback) = tokio::task::spawn_blocking(move || execute_action(&id)).await {
+        publish_feedback(&state, feedback);
     }
     StatusCode::OK
 }
@@ -1335,7 +1589,6 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
     let recv_state = state.clone();
     let (direct_tx, mut direct_rx) = tokio::sync::mpsc::channel::<String>(32);
 
-    // Send cached Media & Discord state immediately on connect
     if let Ok(guard) = state.latest_media_json.read() {
         if let Some(media_json) = guard.clone() {
             let _ = direct_tx.try_send(media_json);
@@ -1379,10 +1632,21 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                             }) {
                                 let _ = recv_state.tx.send(json);
                             }
-                        } else if let Ok(Some(discord_ev)) =
-                            tokio::task::spawn_blocking(move || execute_action(&id)).await
-                        {
-                            publish_discord_state(&recv_state, discord_ev);
+                        } else {
+                            let _audio_guard = if is_audio_action(&id) {
+                                recv_state.audio_epoch.fetch_add(1, Ordering::SeqCst);
+                                recv_state.audio_in_flight.fetch_add(1, Ordering::SeqCst);
+                                Some(AudioActionGuard {
+                                    in_flight: recv_state.audio_in_flight.clone(),
+                                })
+                            } else {
+                                None
+                            };
+                            if let Ok(feedback) =
+                                tokio::task::spawn_blocking(move || execute_action(&id)).await
+                            {
+                                publish_feedback(&recv_state, feedback);
+                            }
                         }
                     }
                     Ok(ClientCommand::Launch { target }) => {
@@ -1658,6 +1922,9 @@ pub async fn start_agent(port: u16) -> Result<AgentHandle, String> {
         latest_media_json: Arc::new(RwLock::new(None)),
         latest_discord: Arc::new(RwLock::new(None)),
         latest_discord_json: Arc::new(RwLock::new(None)),
+        latest_audio: Arc::new(RwLock::new((None, None))),
+        audio_epoch: Arc::new(AtomicU64::new(0)),
+        audio_in_flight: Arc::new(AtomicUsize::new(0)),
         connected_decks: Arc::new(AtomicUsize::new(0)),
         game_mode: Arc::new(AtomicBool::new(false)),
         peers: Arc::new(RwLock::new(HashMap::new())),
@@ -1685,7 +1952,6 @@ pub async fn start_agent(port: u16) -> Result<AgentHandle, String> {
     // 3. Background Now Playing poller (paused automatically during Windows Game Mode)
     let media_state = state.clone();
     tokio::spawn(async move {
-        let mut last: Option<MediaEvent> = None;
         loop {
             if media_state.game_mode.load(Ordering::Relaxed) {
                 tokio::time::sleep(Duration::from_secs(3)).await;
@@ -1694,24 +1960,12 @@ pub async fn start_agent(port: u16) -> Result<AgentHandle, String> {
             let current = tokio::task::spawn_blocking(fetch_now_playing)
                 .await
                 .unwrap_or_else(|_| idle_media());
-
-            if last.as_ref() != Some(&current) {
-                if let Ok(mut guard) = media_state.latest_media.write() {
-                    *guard = Some(current.clone());
-                }
-                if let Ok(json) = serde_json::to_string(&current) {
-                    if let Ok(mut guard) = media_state.latest_media_json.write() {
-                        *guard = Some(json.clone());
-                    }
-                    let _ = media_state.tx.send(json);
-                }
-                last = Some(current);
-            }
+            publish_media_state(&media_state, current);
             tokio::time::sleep(Duration::from_millis(1200)).await;
         }
     });
 
-    // 4. Background system telemetry loop (auto-throttles to ~0% CPU when Valorant is focused on Windows)
+    // 4. Background system telemetry + live running apps + epoch-guarded macOS audio state loop
     let telemetry_state = state.clone();
     tokio::spawn(async move {
         let mut sys = System::new_all().expect("Failed to initialize sysinfo");
@@ -1722,6 +1976,7 @@ pub async fn start_agent(port: u16) -> Result<AgentHandle, String> {
         let mut tick: u64 = 0;
         let mut cached_disk = (0.0f32, 0.0f32);
         let mut cached_procs: Vec<ProcessInfo> = Vec::new();
+        let mut cached_running_apps: Vec<String> = Vec::new();
 
         loop {
             let active_app = get_active_app(&mut sys);
@@ -1754,7 +2009,8 @@ pub async fn start_agent(port: u16) -> Result<AgentHandle, String> {
 
                         if let Some(dk) = primary {
                             let total = dk.total_space() as f64 / 1_073_741_824.0;
-                            let used = (dk.total_space().saturating_sub(dk.available_space())) as f64
+                            let used = (dk.total_space().saturating_sub(dk.available_space()))
+                                as f64
                                 / 1_073_741_824.0;
                             cached_disk = (
                                 (used * 10.0).round() as f32 / 10.0,
@@ -1766,6 +2022,22 @@ pub async fn start_agent(port: u16) -> Result<AgentHandle, String> {
 
                 if tick % 2 == 0 {
                     sys.refresh_processes(ProcessesToUpdate::All, true);
+                    cached_running_apps = detect_running_apps(&sys);
+
+                    if telemetry_state.audio_in_flight.load(Ordering::SeqCst) == 0 {
+                        let epoch_before = telemetry_state.audio_epoch.load(Ordering::SeqCst);
+                        let fetched = tokio::task::spawn_blocking(fetch_audio_state)
+                            .await
+                            .unwrap_or((None, None));
+                        if telemetry_state.audio_epoch.load(Ordering::SeqCst) == epoch_before
+                            && telemetry_state.audio_in_flight.load(Ordering::SeqCst) == 0
+                        {
+                            if let Ok(mut guard) = telemetry_state.latest_audio.write() {
+                                *guard = fetched;
+                            }
+                        }
+                    }
+
                     let mut procs: Vec<ProcessInfo> = sys
                         .processes()
                         .iter()
@@ -1788,12 +2060,32 @@ pub async fn start_agent(port: u16) -> Result<AgentHandle, String> {
                 }
             }
 
+            let running_apps = if in_game {
+                vec!["valorant".to_string()]
+            } else {
+                cached_running_apps.clone()
+            };
+
+            let (audio_volume, audio_muted) =
+                if telemetry_state.audio_in_flight.load(Ordering::SeqCst) > 0 {
+                    (None, None)
+                } else {
+                    telemetry_state
+                        .latest_audio
+                        .read()
+                        .map(|g| *g)
+                        .unwrap_or((None, None))
+                };
+
             let event = TelemetryEvent {
                 event_type: "telemetry",
                 host: telemetry_state.host.clone(),
                 os,
                 active_app,
                 game_mode: in_game,
+                audio_volume,
+                audio_muted,
+                running_apps,
                 cpu_pct: (sys.global_cpu_usage() * 10.0).round() / 10.0,
                 ram_used_gb: ((sys.used_memory() as f64 / 1_073_741_824.0) * 10.0).round() as f32
                     / 10.0,

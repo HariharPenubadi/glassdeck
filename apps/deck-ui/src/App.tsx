@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef, type ReactNode } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Play, Pause, Volume2, Volume1, VolumeX,
@@ -33,13 +33,13 @@ function formatUptime(secs?: number | null) {
 }
 
 export default function App() {
-  const dual = useDualHost();
   const {
     urls,
     updateUrl,
     status,
     telemetry,
     media,
+    discord,
     godotStats,
     cpuHistory,
     clipboardText,
@@ -54,18 +54,7 @@ export default function App() {
     pushClipboard,
     packPrompt,
     saveNote,
-  } = dual;
-
-  const discord = ('discord' in dual ? dual.discord : { mac: null, win: null }) as Record<
-    HostKey,
-    {
-      muted?: boolean;
-      deafened?: boolean;
-      in_voice?: boolean;
-      running?: boolean;
-      synced?: boolean;
-    } | null
-  >;
+  } = useDualHost();
 
   const [target, setTarget] = useState<TargetMode>('mac');
   const [page, setPage] = useState<DeckPage>('core');
@@ -128,21 +117,49 @@ export default function App() {
   const openApp = useCallback((app: string) => launch(target, app), [target, launch]);
   const isMacTarget = target === 'mac';
 
-  const navItems: { id: DeckPage; label: string; icon: ReactNode }[] = [
-    { id: 'core', label: 'Core', icon: <SlidersHorizontal className="w-3.5 h-3.5" /> },
-    { id: 'godot', label: 'Godot', icon: <Gamepad2 className="w-3.5 h-3.5" /> },
-    { id: 'davinci', label: 'Resolve', icon: <Film className="w-3.5 h-3.5" /> },
-    { id: 'discord', label: 'Discord', icon: <Headphones className="w-3.5 h-3.5" /> },
-    { id: 'system', label: 'System', icon: <Activity className="w-3.5 h-3.5" /> },
-    { id: 'bridge', label: 'Bridge', icon: <Sparkles className="w-3.5 h-3.5" /> },
-    { id: 'desk', label: 'Desk', icon: <StickyNote className="w-3.5 h-3.5" /> },
-  ];
+  // Live host app running & focus checks (drives authentic hardware LEDs)
+  const runningSet = new Set(activeTele?.running_apps || []);
+  const focusedLower = (activeTele?.active_app || '').toLowerCase();
+
+  const appState = (key: string, focusTerms: string[]) => {
+    const isFocused = focusTerms.some((t) => focusedLower.includes(t));
+    const isRunning = isFocused || runningSet.has(key);
+    return {
+      led: isRunning ? ('bright' as const) : ('none' as const),
+      hotkey: isFocused ? 'Active' : isRunning ? 'Running' : 'Launch',
+    };
+  };
+
+  const godotApp = appState('godot', ['godot']);
+  const davinciApp = appState('davinci', ['resolve', 'davinci']);
+  const valorantApp = appState('valorant', ['valorant']);
+  const vscodeApp = appState('vscode', ['code', 'electron']);
+  const terminalApp = appState('terminal', ['terminal', 'iterm', 'windowsterminal']);
+
+  // Live system audio state (real 2-way synced on macOS; clean neutral on Windows)
+  const isSystemMuted = activeTele?.audio_muted === true;
+  const volLabel =
+    typeof activeTele?.audio_volume === 'number'
+      ? isSystemMuted
+        ? 'Muted'
+        : `${activeTele.audio_volume}%`
+      : 'Audio';
 
   const isMuted = Boolean(activeDiscord?.muted);
   const isDeafened = Boolean(activeDiscord?.deafened);
   const inVoice = Boolean(activeDiscord?.in_voice);
-  const discordRunning = Boolean(activeDiscord?.running);
+  const discordRunning = Boolean(activeDiscord?.running || runningSet.has('discord'));
   const discordSynced = Boolean(activeDiscord?.synced);
+
+  const navItems: { id: DeckPage; label: string; icon: React.ReactNode }[] = [
+    { id: 'core', label: 'Core', icon: <SlidersHorizontal className="w-3.5 h-3.5"/> },
+    { id: 'godot', label: 'Godot', icon: <Gamepad2 className="w-3.5 h-3.5"/> },
+    { id: 'davinci', label: 'Resolve', icon: <Film className="w-3.5 h-3.5"/> },
+    { id: 'discord', label: 'Discord', icon: <Headphones className="w-3.5 h-3.5"/> },
+    { id: 'system', label: 'System', icon: <Activity className="w-3.5 h-3.5"/> },
+    { id: 'bridge', label: 'Bridge', icon: <Sparkles className="w-3.5 h-3.5"/> },
+    { id: 'desk', label: 'Desk', icon: <StickyNote className="w-3.5 h-3.5"/> },
+  ];
 
   return (
     <div className="studio-canvas relative h-full w-full flex flex-col landscape:flex-row overflow-hidden safe-shell gap-2.5">
@@ -192,14 +209,14 @@ export default function App() {
             className="flex items-center justify-center py-1.5 rounded-xl text-zinc-500 hover:text-white cursor-pointer"
             title="Always-On Display"
           >
-            <Moon className="w-3.5 h-3.5" />
+            <Moon className="w-3.5 h-3.5"/>
           </button>
           <button
             onClick={() => setShowConfig(true)}
             className="flex items-center justify-center py-1.5 rounded-xl text-zinc-500 hover:text-white cursor-pointer"
             title="Settings"
           >
-            <Settings className="w-3.5 h-3.5" />
+            <Settings className="w-3.5 h-3.5"/>
           </button>
         </div>
       </aside>
@@ -238,7 +255,7 @@ export default function App() {
               }`}
               title="Auto-switch deck when Godot, Resolve, or Discord is focused"
             >
-              <Zap className="w-3 h-3" />
+              <Zap className="w-3 h-3"/>
               <span>AUTO</span>
             </button>
           </div>
@@ -280,14 +297,14 @@ export default function App() {
               className="landscape:hidden surface-rail p-2 rounded-xl text-zinc-400 hover:text-white cursor-pointer"
               aria-label="AOD"
             >
-              <Moon className="w-3.5 h-3.5" />
+              <Moon className="w-3.5 h-3.5"/>
             </button>
             <button
               onClick={() => setShowConfig(true)}
               className="landscape:hidden surface-rail p-2 rounded-xl text-zinc-400 hover:text-white cursor-pointer"
               aria-label="Settings"
             >
-              <Settings className="w-3.5 h-3.5" />
+              <Settings className="w-3.5 h-3.5"/>
             </button>
           </div>
         </header>
@@ -295,8 +312,8 @@ export default function App() {
         {/* PORTRAIT COMPACT DUAL-HOST TELEMETRY STRIP */}
         <section className="landscape:hidden grid grid-cols-2 gap-2 shrink-0">
           {([
-            { key: 'mac' as HostKey, fallback: 'MacBook', icon: <Laptop className="w-3 h-3 text-zinc-400" /> },
-            { key: 'win' as HostKey, fallback: 'Windows', icon: <Monitor className="w-3 h-3 text-zinc-400" /> },
+            { key: 'mac' as HostKey, fallback: 'MacBook', icon: <Laptop className="w-3 h-3 text-zinc-400"/> },
+            { key: 'win' as HostKey, fallback: 'Windows', icon: <Monitor className="w-3 h-3 text-zinc-400"/> },
           ]).map(({ key, fallback, icon }) => {
             const d = telemetry[key];
             const ramPct = d && d.ram_total_gb > 0 ? Math.min(100, (d.ram_used_gb / d.ram_total_gb) * 100) : 0;
@@ -360,28 +377,78 @@ export default function App() {
                 />
 
                 <div className="flex-1 min-w-0 min-h-0 grid grid-cols-3 gap-2 auto-rows-fr">
-                  <KeyTile label="Vol Down" hotkey="Audio" icon={<Volume1 className="w-4 h-4" />} onPress={() => fire('media.vol_down')} />
-                  <KeyTile label="Mute" hotkey="Audio" led="dim" icon={<VolumeX className="w-4 h-4" />} onPress={() => fire('media.mute')} />
-                  <KeyTile label="Vol Up" hotkey="Audio" icon={<Volume2 className="w-4 h-4" />} onPress={() => fire('media.vol_up')} />
+                  <KeyTile
+                    label="Vol Down"
+                    hotkey={volLabel}
+                    icon={<Volume1 className="w-4 h-4"/>}
+                    onPress={() => fire('media.vol_down')}
+                  />
+                  <KeyTile
+                    label={isSystemMuted ? 'Muted' : 'Mute'}
+                    hotkey={isSystemMuted ? 'Audio Off' : volLabel}
+                    inverted={isSystemMuted}
+                    led={isSystemMuted ? 'bright' : 'none'}
+                    icon={<VolumeX className="w-4 h-4"/>}
+                    onPress={() => fire('media.mute')}
+                  />
+                  <KeyTile
+                    label="Vol Up"
+                    hotkey={volLabel}
+                    icon={<Volume2 className="w-4 h-4"/>}
+                    onPress={() => fire('media.vol_up')}
+                  />
 
-                  <KeyTile label="Godot 4" hotkey="Launch" led="bright" icon={<Gamepad2 className="w-4 h-4" />} onPress={() => openApp('godot')} />
+                  <KeyTile
+                    label="Godot 4"
+                    hotkey={godotApp.hotkey}
+                    led={godotApp.led}
+                    icon={<Gamepad2 className="w-4 h-4"/>}
+                    onPress={() => openApp('godot')}
+                  />
                   {target === 'win' ? (
                     <KeyTile
                       label="VALORANT"
-                      hotkey="Launch · FPS Mode"
+                      hotkey={valorantApp.led === 'bright' ? 'In Game · FPS Mode' : 'Launch · FPS Mode'}
                       inverted
-                      led="bright"
-                      icon={<Crosshair className="w-4 h-4" />}
+                      led={valorantApp.led}
+                      icon={<Crosshair className="w-4 h-4"/>}
                       onPress={() => openApp('valorant')}
                     />
                   ) : (
-                    <KeyTile label="DaVinci" hotkey="Launch" led="bright" icon={<Film className="w-4 h-4" />} onPress={() => openApp('davinci')} />
+                    <KeyTile
+                      label="DaVinci"
+                      hotkey={davinciApp.hotkey}
+                      led={davinciApp.led}
+                      icon={<Film className="w-4 h-4"/>}
+                      onPress={() => openApp('davinci')}
+                    />
                   )}
-                  <KeyTile label="VS Code" hotkey="Launch" icon={<Code2 className="w-4 h-4" />} onPress={() => openApp('vscode')} />
+                  <KeyTile
+                    label="VS Code"
+                    hotkey={vscodeApp.hotkey}
+                    led={vscodeApp.led}
+                    icon={<Code2 className="w-4 h-4"/>}
+                    onPress={() => openApp('vscode')}
+                  />
 
-                  <KeyTile label="Terminal" hotkey="Launch" icon={<Terminal className="w-4 h-4" />} onPress={() => openApp('terminal')} />
-                  <KeyTile label="Screenshot" hotkey="Capture" icon={<Camera className="w-4 h-4" />} onPress={() => fire('sys.screenshot')} />
-                  <HoldKeyTile label="Lock Screen" icon={<Lock className="w-4 h-4" />} onConfirm={() => fire('sys.lock')} />
+                  <KeyTile
+                    label="Terminal"
+                    hotkey={terminalApp.hotkey}
+                    led={terminalApp.led}
+                    icon={<Terminal className="w-4 h-4"/>}
+                    onPress={() => openApp('terminal')}
+                  />
+                  <KeyTile
+                    label="Screenshot"
+                    hotkey="Capture"
+                    icon={<Camera className="w-4 h-4"/>}
+                    onPress={() => fire('sys.screenshot')}
+                  />
+                  <HoldKeyTile
+                    label="Lock Screen"
+                    icon={<Lock className="w-4 h-4"/>}
+                    onConfirm={() => fire('sys.lock')}
+                  />
                 </div>
               </motion.div>
             )}
@@ -435,35 +502,35 @@ export default function App() {
                     label="Play Project"
                     hotkey={activeGodot ? 'Engine RPC' : isMacTarget ? 'Cmd + B' : 'F5'}
                     inverted={!activeGodot?.playing}
-                    led="bright"
+                    led={activeGodot && !activeGodot.playing ? 'bright' : 'none'}
                     span="col-span-2"
-                    icon={<Play className="w-4 h-4" />}
+                    icon={<Play className="w-4 h-4"/>}
                     onPress={() => fire('godot.play')}
                   />
                   <KeyTile
                     label="Play Scene"
                     hotkey={activeGodot ? 'Engine RPC' : isMacTarget ? 'Cmd + R' : 'F6'}
-                    icon={<Gamepad2 className="w-4 h-4" />}
+                    icon={<Gamepad2 className="w-4 h-4"/>}
                     onPress={() => fire('godot.play_scene')}
                   />
                   <KeyTile
                     label="Stop Game"
                     hotkey={activeGodot ? 'Engine RPC' : isMacTarget ? 'Cmd + .' : 'F8'}
                     inverted={Boolean(activeGodot?.playing)}
-                    led={activeGodot?.playing ? 'bright' : 'dim'}
-                    icon={<Square className="w-4 h-4" />}
+                    led={activeGodot?.playing ? 'bright' : 'none'}
+                    icon={<Square className="w-4 h-4"/>}
                     onPress={() => fire('godot.stop')}
                   />
 
-                  <KeyTile label="2D View" hotkey="Viewport" icon={<Layers className="w-4 h-4" />} onPress={() => fire('godot.view_2d')} />
-                  <KeyTile label="3D View" hotkey="Viewport" icon={<Box className="w-4 h-4" />} onPress={() => fire('godot.view_3d')} />
-                  <KeyTile label="Script" hotkey="Editor" icon={<FileCode2 className="w-4 h-4" />} onPress={() => fire('godot.view_script')} />
-                  <KeyTile label="Pause" hotkey={isMacTarget ? 'Cmd+Ctrl+Y' : 'F7'} icon={<Pause className="w-4 h-4" />} onPress={() => fire('godot.pause')} />
+                  <KeyTile label="2D View" hotkey="Viewport" icon={<Layers className="w-4 h-4"/>} onPress={() => fire('godot.view_2d')} />
+                  <KeyTile label="3D View" hotkey="Viewport" icon={<Box className="w-4 h-4"/>} onPress={() => fire('godot.view_3d')} />
+                  <KeyTile label="Script" hotkey="Editor" icon={<FileCode2 className="w-4 h-4"/>} onPress={() => fire('godot.view_script')} />
+                  <KeyTile label="Pause" hotkey={isMacTarget ? 'Cmd+Ctrl+Y' : 'F7'} icon={<Pause className="w-4 h-4"/>} onPress={() => fire('godot.pause')} />
 
-                  <KeyTile label="Save All" hotkey="Scenes" led="bright" icon={<Save className="w-4 h-4" />} onPress={() => fire('godot.save_all')} />
-                  <KeyTile label="Quick Open" hotkey="Mod+Shift+O" icon={<Search className="w-4 h-4" />} onPress={() => fire('godot.quick_open')} />
-                  <KeyTile label="Focus Mode" hotkey="Clean View" icon={<Maximize2 className="w-4 h-4" />} onPress={() => fire('godot.focus')} />
-                  <KeyTile label="Undo" hotkey="Mod + Z" icon={<Undo2 className="w-4 h-4" />} onPress={() => fire('sys.undo')} />
+                  <KeyTile label="Save All" hotkey="Scenes" icon={<Save className="w-4 h-4"/>} onPress={() => fire('godot.save_all')} />
+                  <KeyTile label="Quick Open" hotkey="Mod+Shift+O" icon={<Search className="w-4 h-4"/>} onPress={() => fire('godot.quick_open')} />
+                  <KeyTile label="Focus Mode" hotkey="Clean View" icon={<Maximize2 className="w-4 h-4"/>} onPress={() => fire('godot.focus')} />
+                  <KeyTile label="Undo" hotkey="Mod + Z" icon={<Undo2 className="w-4 h-4"/>} onPress={() => fire('sys.undo')} />
                 </div>
               </motion.div>
             )}
@@ -481,23 +548,23 @@ export default function App() {
                 <TouchJogWheel
                   onStep={(dir) => fire(dir === 'next' ? 'davinci.frame_next' : 'davinci.frame_prev')}
                 />
-                <KeyTile label="Blade Cut" hotkey="Mod + B" inverted icon={<Scissors className="w-4 h-4" />} onPress={() => fire('davinci.blade')} />
-                <KeyTile label="Play / Stop" hotkey="Space" icon={<Play className="w-4 h-4" />} onPress={() => fire('davinci.play_stop')} />
+                <KeyTile label="Blade Cut" hotkey="Mod + B" inverted icon={<Scissors className="w-4 h-4"/>} onPress={() => fire('davinci.blade')} />
+                <KeyTile label="Play / Stop" hotkey="Space" icon={<Play className="w-4 h-4"/>} onPress={() => fire('davinci.play_stop')} />
 
-                <KeyTile label="Shuttle J" hotkey="Reverse" icon={<Rewind className="w-4 h-4" />} onPress={() => fire('davinci.shuttle_rev')} />
-                <KeyTile label="Stop K" hotkey="Hold" icon={<Square className="w-4 h-4" />} onPress={() => fire('davinci.shuttle_stop')} />
-                <KeyTile label="Shuttle L" hotkey="Forward" icon={<FastForward className="w-4 h-4" />} onPress={() => fire('davinci.shuttle_fwd')} />
-                <KeyTile label="Ripple Del" hotkey="Shift+Del" led="dim" icon={<Trash2 className="w-4 h-4" />} onPress={() => fire('davinci.ripple_del')} />
+                <KeyTile label="Shuttle J" hotkey="Reverse" icon={<Rewind className="w-4 h-4"/>} onPress={() => fire('davinci.shuttle_rev')} />
+                <KeyTile label="Stop K" hotkey="Hold" icon={<Square className="w-4 h-4"/>} onPress={() => fire('davinci.shuttle_stop')} />
+                <KeyTile label="Shuttle L" hotkey="Forward" icon={<FastForward className="w-4 h-4"/>} onPress={() => fire('davinci.shuttle_fwd')} />
+                <KeyTile label="Ripple Del" hotkey="Shift+Del" icon={<Trash2 className="w-4 h-4"/>} onPress={() => fire('davinci.ripple_del')} />
 
-                <KeyTile label="Mark In" hotkey="I" icon={<Brackets className="w-4 h-4" />} onPress={() => fire('davinci.mark_in')} />
-                <KeyTile label="Mark Out" hotkey="O" icon={<Brackets className="w-4 h-4" />} onPress={() => fire('davinci.mark_out')} />
-                <KeyTile label="Marker" hotkey="M" led="bright" icon={<Flag className="w-4 h-4" />} onPress={() => fire('davinci.marker')} />
-                <KeyTile label="Dissolve" hotkey="Mod + T" icon={<Sparkles className="w-4 h-4" />} onPress={() => fire('davinci.dissolve')} />
+                <KeyTile label="Mark In" hotkey="I" icon={<Brackets className="w-4 h-4"/>} onPress={() => fire('davinci.mark_in')} />
+                <KeyTile label="Mark Out" hotkey="O" icon={<Brackets className="w-4 h-4"/>} onPress={() => fire('davinci.mark_out')} />
+                <KeyTile label="Marker" hotkey="M" icon={<Flag className="w-4 h-4"/>} onPress={() => fire('davinci.marker')} />
+                <KeyTile label="Dissolve" hotkey="Mod + T" icon={<Sparkles className="w-4 h-4"/>} onPress={() => fire('davinci.dissolve')} />
 
-                <KeyTile label="Zoom Out" hotkey="Mod + -" icon={<ZoomOut className="w-4 h-4" />} onPress={() => fire('davinci.zoom_out')} />
-                <KeyTile label="Zoom In" hotkey="Mod + +" icon={<ZoomIn className="w-4 h-4" />} onPress={() => fire('davinci.zoom_in')} />
-                <KeyTile label="Undo" hotkey="Mod + Z" icon={<Undo2 className="w-4 h-4" />} onPress={() => fire('sys.undo')} />
-                <KeyTile label="Clip Inbox" hotkey="Open Folder" icon={<FolderOpen className="w-4 h-4" />} onPress={() => openApp('inbox')} />
+                <KeyTile label="Zoom Out" hotkey="Mod + -" icon={<ZoomOut className="w-4 h-4"/>} onPress={() => fire('davinci.zoom_out')} />
+                <KeyTile label="Zoom In" hotkey="Mod + +" icon={<ZoomIn className="w-4 h-4"/>} onPress={() => fire('davinci.zoom_in')} />
+                <KeyTile label="Undo" hotkey="Mod + Z" icon={<Undo2 className="w-4 h-4"/>} onPress={() => fire('sys.undo')} />
+                <KeyTile label="Clip Inbox" hotkey="Open Folder" icon={<FolderOpen className="w-4 h-4"/>} onPress={() => openApp('inbox')} />
               </motion.div>
             )}
 
@@ -524,12 +591,12 @@ export default function App() {
                     />
                     <span className="text-white font-semibold truncate">
                       {!discordRunning
-                        ? `DISCORD · OFFLINE`
+                        ? 'DISCORD · OFFLINE'
                         : inVoice
-                          ? `DISCORD · VOICE LIVE`
+                          ? 'DISCORD · VOICE LIVE'
                           : discordSynced
-                            ? `DISCORD · SYNCED`
-                            : `DISCORD · OPEN WINDOW`}
+                            ? 'DISCORD · SYNCED'
+                            : 'DISCORD · OPEN WINDOW'}
                     </span>
                   </div>
 
@@ -562,76 +629,75 @@ export default function App() {
                 <div className="grid grid-cols-2 landscape:grid-cols-4 gap-2 flex-1 auto-rows-fr">
                   <KeyTile
                     label={isMuted ? 'Unmute Mic' : 'Mute Mic'}
-                    hotkey={discordSynced ? 'Live Sync' : 'Toggle Mic'}
+                    hotkey={discordSynced ? (isMuted ? 'Muted' : 'Mic Live') : 'Toggle Mic'}
                     inverted={isMuted}
-                    led={isMuted ? 'bright' : 'dim'}
+                    led={discordSynced ? (isMuted ? 'bright' : 'dim') : 'none'}
                     span="col-span-2"
-                    icon={isMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                    icon={isMuted ? <MicOff className="w-4 h-4"/> : <Mic className="w-4 h-4"/>}
                     onPress={() => fire('discord.mute')}
                   />
                   <KeyTile
                     label={isDeafened ? 'Undeafen' : 'Deafen'}
-                    hotkey={discordSynced ? 'Live Sync' : 'Toggle Audio'}
+                    hotkey={discordSynced ? (isDeafened ? 'Deafened' : 'Audio On') : 'Toggle Audio'}
                     inverted={isDeafened}
-                    led={isDeafened ? 'bright' : 'dim'}
-                    icon={isDeafened ? <HeadphoneOff className="w-4 h-4" /> : <Headphones className="w-4 h-4" />}
+                    led={discordSynced ? (isDeafened ? 'bright' : 'dim') : 'none'}
+                    icon={isDeafened ? <HeadphoneOff className="w-4 h-4"/> : <Headphones className="w-4 h-4"/>}
                     onPress={() => fire('discord.deafen')}
                   />
                   <HoldKeyTile
                     label={inVoice ? 'Disconnect' : 'Leave Call'}
-                    icon={<PhoneOff className="w-4 h-4" />}
+                    icon={<PhoneOff className="w-4 h-4"/>}
                     onConfirm={() => fire('discord.disconnect')}
                   />
 
                   <KeyTile
                     label="Answer Call"
                     hotkey={isMacTarget ? 'Cmd+Return' : 'Ctrl+Enter'}
-                    led="bright"
-                    icon={<PhoneIncoming className="w-4 h-4" />}
+                    icon={<PhoneIncoming className="w-4 h-4"/>}
                     onPress={() => fire('discord.answer')}
                   />
                   <KeyTile
                     label="Decline Call"
                     hotkey="Esc"
-                    icon={<PhoneOff className="w-4 h-4" />}
+                    icon={<PhoneOff className="w-4 h-4"/>}
                     onPress={() => fire('discord.decline')}
                   />
                   <KeyTile
                     label="Toggle Cam"
                     hotkey={discordSynced ? 'Direct AX' : 'Mod+Shift+V'}
-                    icon={<Video className="w-4 h-4" />}
+                    icon={<Video className="w-4 h-4"/>}
                     onPress={() => fire('discord.video')}
                   />
                   <KeyTile
                     label="Jump to Call"
                     hotkey="Ctrl+Shift+Alt+V"
-                    icon={<Radio className="w-4 h-4" />}
+                    icon={<Radio className="w-4 h-4"/>}
                     onPress={() => fire('discord.jump_call')}
                   />
 
                   <KeyTile
                     label="Quick Switch"
                     hotkey={isMacTarget ? 'Cmd + K' : 'Ctrl + K'}
-                    icon={<Search className="w-4 h-4" />}
+                    icon={<Search className="w-4 h-4"/>}
                     onPress={() => fire('discord.quick_switch')}
                   />
                   <KeyTile
                     label="Inbox"
                     hotkey={isMacTarget ? 'Cmd + I' : 'Ctrl + I'}
-                    icon={<Bell className="w-4 h-4" />}
+                    icon={<Bell className="w-4 h-4"/>}
                     onPress={() => fire('discord.inbox')}
                   />
                   <KeyTile
                     label="Mark Read"
                     hotkey="Shift + Esc"
-                    icon={<CheckCheck className="w-4 h-4" />}
+                    icon={<CheckCheck className="w-4 h-4"/>}
                     onPress={() => fire('discord.mark_read')}
                   />
                   <KeyTile
                     label="Open Discord"
-                    hotkey="Focus App"
+                    hotkey={discordRunning ? 'Running' : 'Launch'}
                     led={discordRunning ? 'bright' : 'none'}
-                    icon={<Headphones className="w-4 h-4" />}
+                    icon={<Headphones className="w-4 h-4"/>}
                     onPress={() => openApp('discord')}
                   />
                 </div>
@@ -660,10 +726,7 @@ export default function App() {
                               {d ? `${d.cpu_pct.toFixed(0)}%` : '--'}
                             </span>
                           </div>
-                          <Sparkline
-                            data={cpuHistory[k]}
-                            accent={k === 'mac' ? '#FFFFFF' : '#A1A1AA'}
-                          />
+                          <Sparkline data={cpuHistory[k]} accent={k === 'mac' ? '#FFFFFF' : '#A1A1AA'} />
                           <div className="flex justify-between font-mono text-[9.5px] text-zinc-500 tabular">
                             <span>RAM {d ? `${d.ram_used_gb}/${d.ram_total_gb}G` : '--'}</span>
                             <span>{d ? formatUptime(d.uptime_secs) : '--'}</span>
@@ -676,7 +739,7 @@ export default function App() {
                   <div className="grid grid-cols-2 gap-2">
                     <div className="surface-well rounded-2xl p-3 flex flex-col justify-between gap-1">
                       <div className="flex items-center gap-1.5 text-zinc-400 font-mono text-[10px] uppercase">
-                        <HardDrive className="w-3.5 h-3.5" />
+                        <HardDrive className="w-3.5 h-3.5"/>
                         <span>Storage ({activeHostKey})</span>
                       </div>
                       <div className="font-mono text-sm font-semibold tabular text-white">
@@ -686,7 +749,7 @@ export default function App() {
 
                     <div className="surface-well rounded-2xl p-3 flex flex-col justify-between gap-1">
                       <div className="flex items-center gap-1.5 text-zinc-400 font-mono text-[10px] uppercase">
-                        <Wifi className="w-3.5 h-3.5" />
+                        <Wifi className="w-3.5 h-3.5"/>
                         <span>Net I/O ({activeHostKey})</span>
                       </div>
                       <div className="font-mono text-xs tabular text-zinc-200">
@@ -735,7 +798,7 @@ export default function App() {
                             className="p-1.5 rounded-lg bg-white/[0.06] border border-white/10 text-zinc-300 hover:bg-white hover:text-black cursor-pointer transition-colors"
                             title={`Kill ${p.name}`}
                           >
-                            <X className="w-3 h-3" />
+                            <X className="w-3 h-3"/>
                           </button>
                         </div>
                       ))
@@ -770,7 +833,7 @@ export default function App() {
                         }}
                         className="px-2 py-1 rounded-lg bg-white/[0.06] text-[10px] font-mono text-zinc-200 flex items-center gap-1 cursor-pointer"
                       >
-                        <ArrowDownToLine className="w-3 h-3" /> Mac
+                        <ArrowDownToLine className="w-3 h-3"/> Mac
                       </button>
                       <button
                         onClick={() => {
@@ -779,7 +842,7 @@ export default function App() {
                         }}
                         className="px-2 py-1 rounded-lg bg-white/[0.06] text-[10px] font-mono text-zinc-200 flex items-center gap-1 cursor-pointer"
                       >
-                        <ArrowDownToLine className="w-3 h-3" /> Win
+                        <ArrowDownToLine className="w-3 h-3"/> Win
                       </button>
                     </div>
                   </div>
@@ -799,7 +862,7 @@ export default function App() {
                       }}
                       className="py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] text-[11px] font-medium text-zinc-100 flex items-center justify-center gap-1 cursor-pointer"
                     >
-                      <ClipboardCopy className="w-3 h-3" /> Mac
+                      <ClipboardCopy className="w-3 h-3"/> Mac
                     </button>
                     <button
                       onClick={() => {
@@ -808,7 +871,7 @@ export default function App() {
                       }}
                       className="py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] text-[11px] font-medium text-zinc-100 flex items-center justify-center gap-1 cursor-pointer"
                     >
-                      <ClipboardCopy className="w-3 h-3" /> Win
+                      <ClipboardCopy className="w-3 h-3"/> Win
                     </button>
                     <button
                       onClick={() => {
@@ -817,7 +880,7 @@ export default function App() {
                       }}
                       className="py-1.5 rounded-xl bg-white text-[11px] font-semibold text-black flex items-center justify-center gap-1 cursor-pointer"
                     >
-                      <Send className="w-3 h-3" /> Paste
+                      <Send className="w-3 h-3"/> Paste
                     </button>
                     <button
                       disabled={uploading}
@@ -828,7 +891,7 @@ export default function App() {
                       className="py-1.5 rounded-xl bg-white/[0.12] border border-white/20 text-[11px] font-semibold text-white flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
                       title="Beam clips/photos straight to ~/GlassDeck/Inbox"
                     >
-                      <Upload className="w-3 h-3" /> {uploading ? '...' : 'Clip'}
+                      <Upload className="w-3 h-3"/> {uploading ? '...' : 'Clip'}
                     </button>
                   </div>
                 </div>
@@ -838,30 +901,29 @@ export default function App() {
                     label="Debug GDScript"
                     hotkey="Pack + Claude"
                     inverted
-                    icon={<Gamepad2 className="w-4 h-4" />}
+                    icon={<Gamepad2 className="w-4 h-4"/>}
                     onPress={() => packPrompt(target, 'godot_debug', 'claude')}
                   />
                   <KeyTile
                     label="Code Review"
                     hotkey="Pack + Gemini"
-                    led="bright"
-                    icon={<Code2 className="w-4 h-4" />}
+                    icon={<Code2 className="w-4 h-4"/>}
                     onPress={() => packPrompt(target, 'code_review', 'gemini')}
                   />
                   <KeyTile
                     label="Moto Reel Hook"
                     hotkey="Pack + Claude"
-                    icon={<Film className="w-4 h-4" />}
+                    icon={<Film className="w-4 h-4"/>}
                     onPress={() => packPrompt(target, 'moto_hook', 'claude')}
                   />
                   <KeyTile
                     label="Startup Roast"
                     hotkey="Pack + Gemini"
-                    icon={<Sparkles className="w-4 h-4" />}
+                    icon={<Sparkles className="w-4 h-4"/>}
                     onPress={() => packPrompt(target, 'startup_roast', 'gemini')}
                   />
-                  <KeyTile label="Claude Web" hotkey="Open Tab" icon={<Globe className="w-4 h-4" />} onPress={() => openApp('claude')} />
-                  <KeyTile label="Gemini Web" hotkey="Open Tab" icon={<Globe className="w-4 h-4" />} onPress={() => openApp('gemini')} />
+                  <KeyTile label="Claude Web" hotkey="Open Tab" icon={<Globe className="w-4 h-4"/>} onPress={() => openApp('claude')} />
+                  <KeyTile label="Gemini Web" hotkey="Open Tab" icon={<Globe className="w-4 h-4"/>} onPress={() => openApp('gemini')} />
                 </div>
               </motion.div>
             )}
@@ -877,10 +939,10 @@ export default function App() {
                 className="grid grid-cols-1 landscape:grid-cols-2 gap-2.5 h-full"
               >
                 <div className="flex flex-col gap-2">
-                  <PomodoroWidget />
+                  <PomodoroWidget/>
                   <div className="grid grid-cols-2 gap-2">
-                    <KeyTile label="YouTube" hotkey="Launch" icon={<Globe className="w-4 h-4" />} onPress={() => openApp('youtube')} />
-                    <HoldKeyTile label="Sleep Laptop" icon={<Moon className="w-4 h-4" />} onConfirm={() => fire('sys.sleep')} />
+                    <KeyTile label="YouTube" hotkey="Launch" icon={<Globe className="w-4 h-4"/>} onPress={() => openApp('youtube')} />
+                    <HoldKeyTile label="Sleep Laptop" icon={<Moon className="w-4 h-4"/>} onConfirm={() => fire('sys.sleep')} />
                   </div>
                 </div>
 
@@ -997,14 +1059,14 @@ export default function App() {
             >
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <Cpu className="w-4 h-4 text-white" />
+                  <Cpu className="w-4 h-4 text-white"/>
                   <h2 className="text-sm font-semibold tracking-tight">Connected Workstations</h2>
                 </div>
                 <button
                   onClick={() => setShowConfig(false)}
                   className="p-1.5 rounded-full bg-white/10 text-zinc-300 cursor-pointer"
                 >
-                  <X className="w-4 h-4" />
+                  <X className="w-4 h-4"/>
                 </button>
               </div>
 
